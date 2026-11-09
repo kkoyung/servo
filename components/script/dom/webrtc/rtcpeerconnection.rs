@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use dom_struct::dom_struct;
-use js::context::JSContext;
+use js::context::{JSContext, NoGC};
 use js::realm::CurrentRealm;
 use js::rust::HandleObject;
 use rustc_hash::FxHashMap;
@@ -33,7 +33,7 @@ use crate::dom::bindings::codegen::Bindings::RTCSessionDescriptionBinding::{
     RTCSdpType, RTCSessionDescriptionInit,
 };
 use crate::dom::bindings::codegen::UnionTypes::{MediaStreamTrackOrString, StringOrStringSequence};
-use crate::dom::bindings::error::{Error, Fallible};
+use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::refcounted::{Trusted, TrustedPromise};
 use crate::dom::bindings::reflector::DomGlobal;
@@ -76,7 +76,7 @@ pub(crate) struct RTCPeerConnection {
     // Internal Slots:
     //
     // document_origin
-    // configuration
+    configuration: DomRefCell<Option<RTCConfiguration>>,
     // is_closed
     // negotiation_needed
     // sctp_transport
@@ -195,6 +195,7 @@ impl RTCPeerConnection {
             signaling_state: Cell::new(RTCSignalingState::Stable),
             data_channels: DomRefCell::new(FxHashMap::default()),
 
+            configuration: Default::default(),
             pending_local_description: Default::default(),
             current_local_description: Default::default(),
             pending_remote_description: Default::default(),
@@ -206,7 +207,6 @@ impl RTCPeerConnection {
         cx: &mut JSContext,
         window: &Window,
         proto: Option<HandleObject>,
-        config: &RTCConfiguration,
     ) -> DomRoot<RTCPeerConnection> {
         let this = reflect_weak_referenceable_dom_object_with_proto(
             cx,
@@ -237,6 +237,89 @@ impl RTCPeerConnection {
         //     }
         // }
         this
+    }
+
+    /// <https://w3c.github.io/webrtc-pc/#set-the-configuration>
+    fn set_configuration(&self, no_gc: &NoGC, configuration: &RTCConfiguration) -> ErrorResult {
+        // Step 1. Let connection be the target RTCPeerConnection object.
+
+        // Step 2. Let oldConfig be connection.[[Configuration]].
+        // Step 3. If oldConfig is not null, run the following steps, and if any of them fail, throw
+        // an InvalidModificationError:
+        if let Some(old_config) = &*self.configuration.borrow() {
+            // TODO:
+            // Step 3.1. If the length of configuration.certificates is different from the length of
+            // oldConfig.certificates, fail.
+            // Step 3.2. Let index be 0.
+            // Step 3.3. While index is less than the length of configuration.certificates, run the
+            // following steps:
+            // Step 3.3.1. If the ECMAScript object represented by the value of
+            // configuration.certificates at index is not the same as the ECMAScript object
+            // represented by the value of oldConfig.certificates at index, then fail.
+            // Step 3.3.2. Increment index by 1.
+
+            // Step 3.4. If the value of configuration.bundlePolicy differs from
+            // oldConfig.bundlePolicy, then fail.
+            if configuration.bundlePolicy != old_config.bundlePolicy {
+                return Err(Error::InvalidModification(Some(
+                    "Invalid modification of bundlePolicy".into()
+                )));
+            }
+
+            // Step 3.5. If the value of configuration.rtcpMuxPolicy differs from
+            // oldConfig.rtcpMuxPolicy, then fail.
+            if configuration.rtcpMuxPolicy != old_config.rtcpMuxPolicy {
+                return Err(Error::InvalidModification(Some(
+                    "Invalid modification of rtcpMuxPolicy".into()
+                )));
+            }
+
+            // FIXME: Track whether setLocalDescription has already been called.
+            // Step 3.6. If the value of configuration.iceCandidatePoolSize differs from
+            // oldConfig.iceCandidatePoolSize, and setLocalDescription has already been called, then
+            // fail.
+            if configuration.iceCandidatePoolSize != old_config.iceCandidatePoolSize {
+                return Err(Error::InvalidModification(Some(
+                    "Invalid modification of iceCandidatePoolSize".into()
+                )));
+            }
+        }
+
+        // TODO:
+        // Step 4. Let iceServers be configuration.iceServers.
+        //
+        // Step 5. Truncate iceServers to the maximum number of supported elements.
+        //
+        // Step 6. For each server in iceServers, run the following steps:
+        // Step 6.1. Let urls be server.urls.
+        // Step 6.2. If urls is a string, set urls to a list consisting of just that string.
+        // Step 6.3. If urls is empty, throw a "SyntaxError" DOMException.
+        // Step 6.4. For each url in urls, run the validate an ICE server URL algorithm on url.
+        //
+        // Step 7. Set the ICE Agent's ICE transports setting to the value of
+        // configuration.iceTransportPolicy. As defined in [RFC9429] (section 4.1.18.), if the new
+        // ICE transports setting changes the existing setting, no action will be taken until the
+        // next gathering phase. If a script wants this to happen immediately, it should do an ICE
+        // restart.
+        //
+        // Step 8. Set the ICE Agent's prefetched ICE candidate pool size as defined in [RFC9429]
+        // (section 3.5.4. and section 4.1.1.) to the value of configuration.iceCandidatePoolSize.
+        // If the new ICE candidate pool size changes the existing setting, this may result in
+        // immediate gathering of new pooled candidates, or discarding of existing pooled
+        // candidates, as defined in [RFC9429] (section 4.1.18.).
+        //
+        // Step 9. Set the ICE Agent's ICE servers list to iceServers.
+        // As defined in [RFC9429] (section 4.1.18.), if a new list of servers replaces the ICE
+        // Agent's existing ICE servers list, no action will be taken until the next gathering
+        // phase. If a script wants this to happen immediately, it should do an ICE restart.
+        // However, if the ICE candidate pool has a nonzero size, any existing pooled candidates
+        // will be discarded, and new candidates will be gathered from the new servers.
+
+        // Step 10. Store configuration in the [[Configuration]] internal slot.
+        let mut connection_configuration = self.configuration.safe_borrow_mut(no_gc);
+        *connection_configuration = Some(configuration.clone());
+
+        Ok(())
     }
 
     pub(crate) fn get_webrtc_controller(&self) -> &DomRefCell<Option<WebRtcController>> {
@@ -543,7 +626,7 @@ impl RTCPeerConnectionMethods<crate::DomTypeHolder> for RTCPeerConnection {
         // Step 2. Let connection be a newly created RTCPeerConnection object.
         // Step 3. Let connection have a [[DocumentOrigin]] internal slot, initialized to the
         // relevant settings object's origin.
-        let connection = RTCPeerConnection::new(cx, window, proto, configuration);
+        let connection = RTCPeerConnection::new(cx, window, proto);
 
         // Step 4. Let configuration be the method's first argument.
 
@@ -601,7 +684,8 @@ impl RTCPeerConnectionMethods<crate::DomTypeHolder> for RTCPeerConnection {
         // Step 27. Let connection have a [[LocalIceCredentialsToReplace]] internal slot,
         // initialized to an empty set.
         //
-        // NOTE: Done in Step 2.
+        // NOTE: Internal slot initialization is in Step 2.
+        connection.set_configuration(cx.no_gc(), configuration)?;
 
         // Step 28. Return connection.
         Ok(connection)
