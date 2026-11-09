@@ -721,14 +721,46 @@ impl RTCPeerConnectionMethods<crate::DomTypeHolder> for RTCPeerConnection {
         p
     }
 
-    /// <https://w3c.github.io/webrtc-pc/#dom-rtcpeerconnection-localdescription>
+    /// <https://w3c.github.io/webrtc-pc/#dom-peerconnection-localdescription>
     fn GetLocalDescription(&self) -> Option<DomRoot<RTCSessionDescription>> {
-        self.local_description.get()
+        // The localDescription attribute MUST return the local description.
+        //
+        // The local description is [[PendingLocalDescription]] if it is not null, otherwise it is
+        // [[CurrentLocalDescription]].
+        self.pending_local_description.get().or_else(|| self.current_local_description.get())
     }
 
-    /// <https://w3c.github.io/webrtc-pc/#dom-rtcpeerconnection-remotedescription>
+    /// <https://w3c.github.io/webrtc-pc/#dom-peerconnection-currentlocaldesc>
+    fn GetCurrentLocalDescription(&self) -> Option<DomRoot<RTCSessionDescription>> {
+        // The currentLocalDescription attribute MUST return [[CurrentLocalDescription]].
+        self.current_local_description.get()
+    }
+
+    /// <https://w3c.github.io/webrtc-pc/#dom-peerconnection-pendinglocaldesc>
+    fn GetPendingLocalDescription(&self) -> Option<DomRoot<RTCSessionDescription>> {
+        // The pendingLocalDescription attribute MUST return [[PendingLocalDescription]].
+        self.pending_local_description.get()
+    }
+
+    /// <https://w3c.github.io/webrtc-pc/#dom-peerconnection-remotedescription>
     fn GetRemoteDescription(&self) -> Option<DomRoot<RTCSessionDescription>> {
-        self.remote_description.get()
+        // The remoteDescription attribute MUST return the remote description.
+        //
+        // The remote description is [[PendingRemoteDescription]] if it is not null, otherwise it is
+        // [[CurrentRemoteDescription]]. 
+        self.pending_remote_description.get().or_else(|| self.current_remote_description.get())
+    }
+
+    /// <https://w3c.github.io/webrtc-pc/#dom-peerconnection-currentremotedesc>
+    fn GetCurrentRemoteDescription(&self) -> Option<DomRoot<RTCSessionDescription>> {
+        // The currentRemoteDescription attribute MUST return [[CurrentRemoteDescription]].
+        self.current_remote_description.get()
+    }
+
+    /// <https://w3c.github.io/webrtc-pc/#dom-peerconnection-pendingremotedesc>
+    fn GetPendingRemoteDescription(&self) -> Option<DomRoot<RTCSessionDescription>> {
+        // The pendingRemoteDescription attribute MUST return [[PendingRemoteDescription]].
+        self.pending_remote_description.get()
     }
 
     /// <https://w3c.github.io/webrtc-pc/#dom-rtcpeerconnection-setlocaldescription>
