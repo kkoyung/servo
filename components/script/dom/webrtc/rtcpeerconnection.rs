@@ -72,6 +72,30 @@ pub(crate) struct RTCPeerConnection {
     ice_connection_state: Cell<RTCIceConnectionState>,
     signaling_state: Cell<RTCSignalingState>,
     data_channels: DomRefCell<FxHashMap<DataChannelId, Dom<RTCDataChannel>>>,
+
+    // Internal Slots:
+    //
+    // document_origin
+    // configuration
+    // is_closed
+    // negotiation_needed
+    // sctp_transport
+    // last_stable_state_sctp_transport
+    // data_channels
+    // operations
+    // update_negotiation_needed_flag_on_empty_chain
+    // last_created_offer
+    // last_created_answer
+    // early_candidates
+    // signaling_state
+    // iceconnection_state
+    // icegathering_state
+    // connection_state
+    pending_local_description: MutNullableDom<RTCSessionDescription>,
+    current_local_description: MutNullableDom<RTCSessionDescription>,
+    pending_remote_description: MutNullableDom<RTCSessionDescription>,
+    current_remote_description: MutNullableDom<RTCSessionDescription>,
+    // local_ice_credentials_to_replace
 }
 
 struct RTCSignaller {
@@ -170,6 +194,11 @@ impl RTCPeerConnection {
             ice_connection_state: Cell::new(RTCIceConnectionState::New),
             signaling_state: Cell::new(RTCSignalingState::Stable),
             data_channels: DomRefCell::new(FxHashMap::default()),
+
+            pending_local_description: Default::default(),
+            current_local_description: Default::default(),
+            pending_remote_description: Default::default(),
+            current_remote_description: Default::default(),
         }
     }
 
@@ -185,28 +214,28 @@ impl RTCPeerConnection {
             window,
             proto,
         );
-        let signaller = this.make_signaller();
-        *this.controller.safe_borrow_mut(cx) = Some(ServoMedia::get().create_webrtc(signaller));
-        if let Some(ref servers) = config.iceServers &&
-            let Some(server) = servers.first()
-        {
-            let server = match server.urls {
-                StringOrStringSequence::String(ref s) => Some(s.clone()),
-                StringOrStringSequence::StringSequence(ref s) => s.first().cloned(),
-            };
-            if let Some(server) = server {
-                let policy = match config.bundlePolicy {
-                    RTCBundlePolicy::Balanced => BundlePolicy::Balanced,
-                    RTCBundlePolicy::Max_compat => BundlePolicy::MaxCompat,
-                    RTCBundlePolicy::Max_bundle => BundlePolicy::MaxBundle,
-                };
-                this.controller
-                    .borrow()
-                    .as_ref()
-                    .unwrap()
-                    .configure(String::from(server), policy);
-            }
-        }
+        // let signaller = this.make_signaller();
+        // *this.controller.safe_borrow_mut(cx) = Some(ServoMedia::get().create_webrtc(signaller));
+        // if let Some(ref servers) = config.iceServers &&
+        //     let Some(server) = servers.first()
+        // {
+        //     let server = match server.urls {
+        //         StringOrStringSequence::String(ref s) => Some(s.clone()),
+        //         StringOrStringSequence::StringSequence(ref s) => s.first().cloned(),
+        //     };
+        //     if let Some(server) = server {
+        //         let policy = match config.bundlePolicy {
+        //             RTCBundlePolicy::Balanced => BundlePolicy::Balanced,
+        //             RTCBundlePolicy::Max_compat => BundlePolicy::MaxCompat,
+        //             RTCBundlePolicy::Max_bundle => BundlePolicy::MaxBundle,
+        //         };
+        //         this.controller
+        //             .borrow()
+        //             .as_ref()
+        //             .unwrap()
+        //             .configure(String::from(server), policy);
+        //     }
+        // }
         this
     }
 
@@ -506,9 +535,76 @@ impl RTCPeerConnectionMethods<crate::DomTypeHolder> for RTCPeerConnection {
         cx: &mut JSContext,
         window: &Window,
         proto: Option<HandleObject>,
-        config: &RTCConfiguration,
+        configuration: &RTCConfiguration,
     ) -> Fallible<DomRoot<RTCPeerConnection>> {
-        Ok(RTCPeerConnection::new(cx, window, proto, config))
+        // Step 1. If any of the steps enumerated below fails for a reason not specified here, throw
+        // an UnknownError with the message attribute set to an appropriate description.
+
+        // Step 2. Let connection be a newly created RTCPeerConnection object.
+        // Step 3. Let connection have a [[DocumentOrigin]] internal slot, initialized to the
+        // relevant settings object's origin.
+        let connection = RTCPeerConnection::new(cx, window, proto, configuration);
+
+        // Step 4. Let configuration be the method's first argument.
+
+        // TODO:
+        // Step 5. If the certificates value in configuration is non-empty, run the following steps
+        // for each certificate in certificates:
+        // Step 5.1. If the value of certificate.expires is less than the current time, throw an
+        // InvalidAccessError.
+        // Step 5.2. If certificate.[[Origin]] is not same origin with
+        // connection.[[DocumentOrigin]], throw an InvalidAccessError.
+        // Step 5.3. Store certificate.
+        // Step 6. Else, generate one or more new RTCCertificate instances with this
+        // RTCPeerConnection instance and store them. This MAY happen asynchronously and the value
+        // of certificates remains undefined for the subsequent steps. As noted in Section 4.3.2.3
+        // of [RFC8826], WebRTC utilizes self-signed rather than Public Key Infrastructure (PKI)
+        // certificates, so that the expiration check is to ensure that keys are not used
+        // indefinitely and additional certificate checks are unnecessary.
+
+        // TODO:
+        // Step 7. Initialize connection's ICE Agent.
+
+        // FIXME:
+        // Step 8. Let connection have a [[Configuration]] internal slot, initialized to null. Set
+        // the configuration specified by configuration.
+        // Step 9. Let connection have an [[IsClosed]] internal slot, initialized to false.
+        // Step 10. Let connection have a [[NegotiationNeeded]] internal slot, initialized to false.
+        // Step 11. Let connection have an [[SctpTransport]] internal slot, initialized to null.
+        // Step 12. Let connection have an [[LastStableStateSctpTransport]] internal slot,
+        // initialized to null.
+        // Step 13. Let connection have a [[DataChannels]] internal slot, initialized to an empty
+        // ordered set.
+        // Step 14. Let connection have an [[Operations]] internal slot, representing an operations
+        // chain, initialized to an empty list.
+        // Step 15. Let connection have a [[UpdateNegotiationNeededFlagOnEmptyChain]] internal slot,
+        // initialized to false.
+        // Step 16. Let connection have an [[LastCreatedOffer]] internal slot, initialized to "".
+        // Step 17. Let connection have an [[LastCreatedAnswer]] internal slot, initialized to "".
+        // Step 18. Let connection have an [[EarlyCandidates]] internal slot, initialized to an
+        // empty list.
+        // Step 19. Let connection have an [[SignalingState]] internal slot, initialized to
+        // "stable".
+        // Step 20. Let connection have an [[IceConnectionState]] internal slot, initialized to
+        // "new".
+        // Step 21. Let connection have an [[IceGatheringState]] internal slot, initialized to
+        // "new".
+        // Step 22. Let connection have an [[ConnectionState]] internal slot, initialized to "new".
+        // Step 23. Let connection have a [[PendingLocalDescription]] internal slot, initialized to
+        // null.
+        // Step 24. Let connection have a [[CurrentLocalDescription]] internal slot, initialized to
+        // null.
+        // Step 25. Let connection have a [[PendingRemoteDescription]] internal slot, initialized to
+        // null.
+        // Step 26. Let connection have a [[CurrentRemoteDescription]] internal slot, initialized to
+        // null.
+        // Step 27. Let connection have a [[LocalIceCredentialsToReplace]] internal slot,
+        // initialized to an empty set.
+        //
+        // NOTE: Done in Step 2.
+
+        // Step 28. Return connection.
+        Ok(connection)
     }
 
     // https://w3c.github.io/webrtc-pc/#dom-rtcpeerconnection-icecandidate
