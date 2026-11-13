@@ -7,6 +7,7 @@ pub mod audio_sink;
 pub mod audio_stream_reader;
 mod datachannel;
 mod device_monitor;
+pub mod libwebrtc;
 pub mod media_capture;
 pub mod media_stream;
 mod media_stream_source;
@@ -348,13 +349,13 @@ impl AudioBackend for GStreamerBackend {
 }
 
 impl WebRtcBackend for GStreamerBackend {
-    type Controller = webrtc::GStreamerWebRtcController;
+    type Controller = libwebrtc::LibwebrtcWebRtcController;
 
     fn construct_webrtc_controller(
-        signaller: Box<dyn WebRtcSignaller>,
-        thread: WebRtcController,
+        _signaller: Box<dyn WebRtcSignaller>,
+        _thread: WebRtcController,
     ) -> Self::Controller {
-        webrtc::construct(signaller, thread).expect("WebRTC creation failed")
+        libwebrtc::LibwebrtcWebRtcController
     }
 }
 
