@@ -101,6 +101,12 @@ impl WebRtcController {
     }
 }
 
+impl Drop for WebRtcController {
+    fn drop(&mut self) {
+        self.quit()
+    }
+}
+
 pub enum RtcThreadEvent {
     ConfigureStun(String, BundlePolicy),
     SetRemoteDescription(SessionDescription, Box<dyn FnOnce() + Send + 'static>),
