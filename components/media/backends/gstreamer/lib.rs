@@ -352,10 +352,10 @@ impl WebRtcBackend for GStreamerBackend {
     type Controller = libwebrtc::LibwebrtcWebRtcController;
 
     fn construct_webrtc_controller(
-        _signaller: Box<dyn WebRtcSignaller>,
-        _thread: WebRtcController,
+        signaller: Box<dyn WebRtcSignaller>,
+        controller: WebRtcController,
     ) -> Self::Controller {
-        libwebrtc::LibwebrtcWebRtcController
+        libwebrtc::construct(signaller, controller)
     }
 }
 

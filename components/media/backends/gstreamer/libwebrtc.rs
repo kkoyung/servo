@@ -5,9 +5,14 @@
 use servo_media_streams::registry::MediaStreamId;
 use servo_media_webrtc::datachannel::{DataChannelId, DataChannelMessage, DataChannelInit};
 use servo_media_webrtc::thread::InternalEvent;
-use servo_media_webrtc::{WebRtcResult, SessionDescription, WebRtcDataChannelResult, BundlePolicy, IceCandidate, WebRtcControllerBackend};
+use servo_media_webrtc::{WebRtcResult, SessionDescription, WebRtcDataChannelResult, BundlePolicy, IceCandidate, WebRtcControllerBackend, WebRtcController, WebRtcSignaller};
 
-pub struct LibwebrtcWebRtcController;
+pub struct LibwebrtcWebRtcController {
+    /// Signaller used to trigger callback functions at script thread.
+    signaller: Box<dyn WebRtcSignaller>,
+    /// Controller containing an event loop that listen events from script thread.
+    controller: WebRtcController,
+}
 
 impl WebRtcControllerBackend for LibwebrtcWebRtcController {
     fn configure(&mut self, _: &str, _: BundlePolicy) -> WebRtcResult {
@@ -73,4 +78,14 @@ impl WebRtcControllerBackend for LibwebrtcWebRtcController {
     }
 
     fn quit(&mut self) {}
+}
+
+pub fn construct(
+    signaller: Box<dyn WebRtcSignaller>,
+    controller: WebRtcController,
+) -> LibwebrtcWebRtcController {
+    LibwebrtcWebRtcController {
+        signaller,
+        controller,
+    }
 }
