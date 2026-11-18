@@ -40,7 +40,7 @@ use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::refcounted::{Trusted, TrustedPromise};
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{Dom, DomRoot, MutNullableDom};
-use crate::dom::bindings::str::USVString;
+use crate::dom::bindings::str::{DOMString, USVString};
 use crate::dom::event::{Event, EventBubbles, EventCancelable};
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::globalscope::GlobalScope;
@@ -247,13 +247,13 @@ impl RTCPeerConnection {
     }
 
     /// <https://w3c.github.io/webrtc-pc/#chain-an-asynchronous-operation>
-    fn chain_operation(&self, cx: &mut JSContext, operation: Operation) -> RootedPromise {
+    fn chain_operation(&self, cx: &mut CurrentRealm, operation: Operation) -> RootedPromise {
         // Step 1. Let connection be the RTCPeerConnection object.
 
         // Step 2. If connection.[[IsClosed]] is true, return a promise rejected with a newly
         // created InvalidStateError.
         if self.is_closed.get() {
-            let promise = Promise::new(cx, &self.global());
+            let promise = Promise::new_in_realm(cx);
             promise.reject_error(cx, Error::InvalidState(Some("Connection is closed".into())));
             return promise;
         }
@@ -261,7 +261,7 @@ impl RTCPeerConnection {
         // Step 3. Let operation be the operation to be chained.
 
         // Step 4. Let p be a new promise.
-        let promise = Promise::new(cx, &self.global());
+        let promise = Promise::new_in_realm(cx);
 
         // Prepare and append promise handler for p, which performs Step 7.4.
         rooted!(&in(cx) let mut chained_promise_fulfillment_handler =
@@ -280,11 +280,7 @@ impl RTCPeerConnection {
             chained_promise_fulfillment_handler.take().map(|handler| Box::new(handler) as Box<_>),
             chained_promise_rejection_handler.take().map(|handler| Box::new(handler) as Box<_>),
         );
-        {
-            let mut realm = enter_auto_realm(cx, &*self.global());
-            let realm = &mut realm.current_realm();
-            promise.append_native_handler(realm, &chained_promise_handler);
-        }
+        promise.append_native_handler(cx, &chained_promise_handler);
 
         // Prepare promise handler for the promise returned by the operation, which performs Step
         // 7.1 - 7.3 of <https://w3c.github.io/webrtc-pc/#chain-an-asynchronous-operation>.
@@ -418,6 +414,78 @@ impl RTCPeerConnection {
         *connection_configuration = Some(configuration.clone());
 
         Ok(())
+    }
+
+    /// <https://w3c.github.io/webrtc-pc/#dfn-creating-an-offer>
+    fn create_offer(&self, cx: &mut CurrentRealm, promise_handler: &PromiseNativeHandler) -> RootedPromise {
+        // Step 1. If connection.[[SignalingState]] is neither "stable" nor "have-local-offer",
+        // return a promise rejected with a newly created InvalidStateError.
+
+        // Step 2. Let p be a new promise.
+        let promise = Promise::new_in_realm(cx);
+
+        // Append the prepared promise handler.
+        promise.append_native_handler(cx, promise_handler);
+
+        // Step 3. In parallel, begin the in-parallel steps to create an offer given connection and
+        // p.
+        let trusted_connection = Trusted::new(self);
+        let trusted_promise = TrustedPromise::new(&promise);
+        self.global()
+            .task_manager()
+            .networking_task_source()
+            .queue(task!(create_offer_in_parallel: move |cx| {
+                let connection = trusted_connection.root();
+                let promise = trusted_promise.root(cx);
+                connection.create_offer_in_parallel(cx, promise);
+            }));
+
+        // Step 4. Return p.
+        promise
+    }
+
+    /// <https://w3c.github.io/webrtc-pc/#dfn-in-parallel-steps-to-create-an-offer>
+    fn create_offer_in_parallel(&self, cx: &mut JSContext, promise: RootedPromise) {
+        // TODO:
+        // Step 1. If connection was not constructed with a set of certificates, and one has not yet
+        // been generated, wait for it to be generated.
+        // Step 2. Inspect the offerer's system state to determine the currently available resources
+        // as necessary for generating the offer, as described in [RFC9429] (section 4.1.8.).
+        // Step 3. If this inspection failed for any reason, reject p with a newly created
+        // OperationError and abort these steps.
+
+        // Step 4. Queue a task that runs the final steps to create an offer given connection and p.
+        let trusted_connection = Trusted::new(self);
+        let trusted_promise = TrustedPromise::new(&promise);
+        self.global()
+            .task_manager()
+            .networking_task_source()
+            .queue(task!(create_offer_final: move |cx| {
+                let connection = trusted_connection.root();
+                let promise = trusted_promise.root(cx);
+                connection.create_offer_final(cx, promise);
+            }));
+    }
+
+    /// <https://w3c.github.io/webrtc-pc/#dfn-final-steps-to-create-an-offer>
+    fn create_offer_final(&self, cx: &mut JSContext, promise: RootedPromise) {
+        // Step 1. If connection.[[IsClosed]] is true, then abort these steps.
+
+        // TODO: Step 2 - 3.
+
+        // Step 4. Let offer be a newly created RTCSessionDescriptionInit dictionary with its type
+        // member initialized to the string "offer" and its sdp member initialized to sdpString.
+        // FIXME: Initialize sdp member.
+        let offer = RTCSessionDescriptionInit {
+            type_: RTCSdpType::Offer,
+            sdp: DOMString::from_static(""),
+        };
+
+        // TODO:
+        // Step 5. Set the [[LastCreatedOffer]] internal slot to sdpString.
+
+        // Step 6. Resolve p with offer.
+        promise.resolve_native(cx, &offer);
     }
 
     pub(crate) fn get_webrtc_controller(&self) -> &DomRefCell<Option<WebRtcController>> {
@@ -649,35 +717,35 @@ impl RTCPeerConnection {
         event.upcast::<Event>().fire(cx, self.upcast());
     }
 
-    fn create_offer(&self) {
-        let generation = self.offer_answer_generation.get();
-        let task_source = self
-            .global()
-            .task_manager()
-            .networking_task_source()
-            .to_sendable();
-        let this = Trusted::new(self);
-        self.controller
-            .borrow_mut()
-            .as_ref()
-            .unwrap()
-            .create_offer(Box::new(move |desc: SessionDescription| {
-                task_source.queue(task!(offer_created: move |cx| {
-                    let this = this.root();
-                    if this.offer_answer_generation.get() != generation {
-                        // the state has changed since we last created the offer,
-                        // create a fresh one
-                        this.create_offer();
-                    } else {
-                        let init: RTCSessionDescriptionInit = desc.convert();
-                        for promise in this.offer_promises.borrow().iter() {
-                            promise.resolve_native(cx, &init);
-                        }
-                        this.offer_promises.safe_borrow_mut(cx.no_gc()).clear();
-                    }
-                }));
-            }));
-    }
+    // fn create_offer(&self) {
+    //     let generation = self.offer_answer_generation.get();
+    //     let task_source = self
+    //         .global()
+    //         .task_manager()
+    //         .networking_task_source()
+    //         .to_sendable();
+    //     let this = Trusted::new(self);
+    //     self.controller
+    //         .borrow_mut()
+    //         .as_ref()
+    //         .unwrap()
+    //         .create_offer(Box::new(move |desc: SessionDescription| {
+    //             task_source.queue(task!(offer_created: move |cx| {
+    //                 let this = this.root();
+    //                 if this.offer_answer_generation.get() != generation {
+    //                     // the state has changed since we last created the offer,
+    //                     // create a fresh one
+    //                     this.create_offer();
+    //                 } else {
+    //                     let init: RTCSessionDescriptionInit = desc.convert();
+    //                     for promise in this.offer_promises.borrow().iter() {
+    //                         promise.resolve_native(cx, &init);
+    //                     }
+    //                     this.offer_promises.safe_borrow_mut(cx.no_gc()).clear();
+    //                 }
+    //             }));
+    //         }));
+    // }
 
     fn create_answer(&self) {
         let generation = self.offer_answer_generation.get();
@@ -870,19 +938,24 @@ impl RTCPeerConnectionMethods<crate::DomTypeHolder> for RTCPeerConnection {
     /// <https://w3c.github.io/webrtc-pc/#dom-rtcpeerconnection-createoffer>
     fn CreateOffer(
         &self,
-        current_realm: &mut CurrentRealm,
+        cx: &mut CurrentRealm,
         _options: &RTCOfferOptions,
     ) -> RootedPromise {
-        let p = Promise::new_in_realm(current_realm);
-        if self.closed.get() {
-            p.reject_error(current_realm, Error::InvalidState(None));
-            return p;
+        // Step 1. Let connection be the RTCPeerConnection object on which the method was invoked.
+
+        // Step 2. If connection.[[IsClosed]] is true, return a promise rejected with a newly
+        // created InvalidStateError.
+        if self.is_closed.get() {
+            let promise = Promise::new_in_realm(cx);
+            promise.reject_error(cx, Error::InvalidState(Some(
+                "Connection is closed".into()
+            )));
+            return promise;
         }
-        self.offer_promises
-            .safe_borrow_mut(current_realm.no_gc())
-            .push(p.to_traced());
-        self.create_offer();
-        p
+
+        // Step 3. Return the result of chaining the result of creating an offer with connection to
+        // connection's operations chain.
+        self.chain_operation(cx, Operation::CreateOffer)
     }
 
     /// <https://w3c.github.io/webrtc-pc/#dom-rtcpeerconnection-createoffer>
@@ -1183,6 +1256,8 @@ impl Convert<RTCSignalingState> for SignalingState {
 enum Operation {
     /// Operation demo
     DoNothing,
+    /// <https://w3c.github.io/webrtc-pc/#dfn-creating-an-offer>
+    CreateOffer,
 }
 
 #[derive(Clone, JSTraceable, MallocSizeOf)]
@@ -1213,7 +1288,7 @@ struct RootedOperation {
 }
 
 impl RootedOperation {
-    fn execute(&self, cx: &mut JSContext) -> RootedPromise {
+    fn execute(&self, cx: &mut CurrentRealm) -> RootedPromise {
         match self.operation {
             // Operation demo
             Operation::DoNothing => {
@@ -1221,11 +1296,7 @@ impl RootedOperation {
                 let promise = Promise::new(cx, &self.connection.global());
 
                 // Append the prepared promise handler.
-                {
-                    let mut realm = enter_auto_realm(cx, &*self.connection.global());
-                    let realm = &mut realm.current_realm();
-                    promise.append_native_handler(realm, &self.promise_handler);
-                }
+                promise.append_native_handler(cx, &self.promise_handler);
 
                 // Step 2. In parallel, throw a InvalidStateError.
                 let trusted_promise = TrustedPromise::new(&promise);
@@ -1242,7 +1313,8 @@ impl RootedOperation {
 
                 // Step 3. Return p.
                 promise
-            }
+            },
+            Operation::CreateOffer => self.connection.create_offer(cx, &self.promise_handler),
         }
     }
 }
