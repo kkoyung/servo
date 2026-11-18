@@ -355,7 +355,7 @@ impl WebRtcBackend for GStreamerBackend {
         signaller: Box<dyn WebRtcSignaller>,
         controller: WebRtcController,
     ) -> Self::Controller {
-        libwebrtc::construct(signaller, controller)
+        libwebrtc::construct(signaller, controller).expect("WebRTC creation failed")
     }
 }
 
