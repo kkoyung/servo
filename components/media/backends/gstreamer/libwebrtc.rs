@@ -2,12 +2,20 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use futures::executor::block_on;
 use libwebrtc::peer_connection_factory::PeerConnectionFactory;
 use libwebrtc::peer_connection::PeerConnection;
+use libwebrtc::session_description::SdpType as LibSdpType;
+use libwebrtc::session_description::SessionDescription as LibSessionDescription;
 use servo_media_streams::registry::MediaStreamId;
 use servo_media_webrtc::datachannel::{DataChannelId, DataChannelMessage, DataChannelInit};
 use servo_media_webrtc::thread::InternalEvent;
-use servo_media_webrtc::{WebRtcResult, SessionDescription, WebRtcDataChannelResult, BundlePolicy, IceCandidate, WebRtcControllerBackend, WebRtcController, WebRtcSignaller, WebRtcError};
+use servo_media_webrtc::{
+    WebRtcControllerBackend, WebRtcController, WebRtcSignaller,
+    WebRtcResult, WebRtcDataChannelResult,  WebRtcError,
+    SessionDescription as ServoSessionDescription,
+    SdpType as ServoSdpType,
+    BundlePolicy, IceCandidate};
 
 pub struct LibwebrtcWebRtcController {
     /// Signaller used to trigger callback functions at script thread.
@@ -25,7 +33,7 @@ impl WebRtcControllerBackend for LibwebrtcWebRtcController {
 
     fn set_remote_description(
         &mut self,
-        _: SessionDescription,
+        _: ServoSessionDescription,
         _: Box<dyn FnOnce() + Send + 'static>,
     ) -> WebRtcResult {
         Ok(())
@@ -33,7 +41,7 @@ impl WebRtcControllerBackend for LibwebrtcWebRtcController {
 
     fn set_local_description(
         &mut self,
-        _: SessionDescription,
+        _: ServoSessionDescription,
         _: Box<dyn FnOnce() + Send + 'static>,
     ) -> WebRtcResult {
         Ok(())
@@ -45,14 +53,28 @@ impl WebRtcControllerBackend for LibwebrtcWebRtcController {
 
     fn create_offer(
         &mut self,
-        _: Box<dyn FnOnce(SessionDescription) + Send + 'static>,
+        callback: Box<dyn FnOnce(ServoSessionDescription) + Send + 'static>,
     ) -> WebRtcResult {
+        let session_description = block_on(
+            self.peer_connection.create_offer(todo!())
+        ).map_err(|error| WebRtcError::from(error))?;
+
+        callback(ServoSessionDescription {
+            type_: match session_description.sdp_type() {
+                LibSdpType::Offer => ServoSdpType::Offer,
+                LibSdpType::PrAnswer => ServoSdpType::Pranswer,
+                LibSdpType::Answer => ServoSdpType::Answer,
+                LibSdpType::Rollback => ServoSdpType::Rollback,
+            },
+            sdp: session_description.to_string(),
+        });
+
         Ok(())
     }
 
     fn create_answer(
         &mut self,
-        _: Box<dyn FnOnce(SessionDescription) + Send + 'static>,
+        _: Box<dyn FnOnce(ServoSessionDescription) + Send + 'static>,
     ) -> WebRtcResult {
         Ok(())
     }

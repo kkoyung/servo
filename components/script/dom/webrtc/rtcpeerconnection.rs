@@ -418,6 +418,7 @@ impl RTCPeerConnection {
 
     /// <https://w3c.github.io/webrtc-pc/#dfn-creating-an-offer>
     fn create_offer(&self, cx: &mut CurrentRealm, promise_handler: &PromiseNativeHandler) -> RootedPromise {
+        // TODO:
         // Step 1. If connection.[[SignalingState]] is neither "stable" nor "have-local-offer",
         // return a promise rejected with a newly created InvalidStateError.
 
@@ -470,22 +471,47 @@ impl RTCPeerConnection {
     /// <https://w3c.github.io/webrtc-pc/#dfn-final-steps-to-create-an-offer>
     fn create_offer_final(&self, cx: &mut JSContext, promise: RootedPromise) {
         // Step 1. If connection.[[IsClosed]] is true, then abort these steps.
-
-        // TODO: Step 2 - 3.
-
-        // Step 4. Let offer be a newly created RTCSessionDescriptionInit dictionary with its type
-        // member initialized to the string "offer" and its sdp member initialized to sdpString.
-        // FIXME: Initialize sdp member.
-        let offer = RTCSessionDescriptionInit {
-            type_: RTCSdpType::Offer,
-            sdp: DOMString::from_static(""),
-        };
+        if self.is_closed.get() {
+            return;
+        }
 
         // TODO:
-        // Step 5. Set the [[LastCreatedOffer]] internal slot to sdpString.
+        // Step 2. If connection was modified in such a way that additional inspection of the
+        // offerer's system state is necessary, then in parallel begin the in-parallel steps to
+        // create an offer again, given connection and p, and abort these steps.
 
-        // Step 6. Resolve p with offer.
-        promise.resolve_native(cx, &offer);
+        // Step 3. Given the information that was obtained from previous inspection, the current
+        // state of connection and its RTCRtpTransceivers, generate an SDP offer, sdpString, as
+        // described in [RFC9429] (section 5.2.).
+        let trusted_promise = TrustedPromise::from(&promise);
+        let networking_task_source = self
+            .global()
+            .task_manager()
+            .networking_task_source()
+            .to_sendable();
+        self.controller
+            .safe_borrow_mut(cx)
+            .as_ref()
+            .expect("RTCPeerConnection should have a WebRtcController")
+            .create_offer(Box::new(move |session_description| {
+                networking_task_source.queue(task!(created_offer: move |cx| {
+                    let promise = trusted_promise.root(cx);
+
+                    // Step 4. Let offer be a newly created RTCSessionDescriptionInit dictionary
+                    // with its type member initialized to the string "offer" and its sdp member
+                    // initialized to sdpString.
+                    let offer = RTCSessionDescriptionInit {
+                        type_: RTCSdpType::Offer,
+                        sdp: session_description.sdp.into(),
+                    };
+
+                    // TODO:
+                    // Step 5. Set the [[LastCreatedOffer]] internal slot to sdpString.
+
+                    // Step 6. Resolve p with offer.
+                    promise.resolve_native(cx, &offer);
+                }))
+            }));
     }
 
     pub(crate) fn get_webrtc_controller(&self) -> &DomRefCell<Option<WebRtcController>> {

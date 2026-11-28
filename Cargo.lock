@@ -9309,6 +9309,7 @@ version = "0.8.0"
 dependencies = [
  "byte-slice-cast",
  "data-url",
+ "futures",
  "glib",
  "glib-sys",
  "gstreamer",

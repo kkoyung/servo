@@ -96,9 +96,9 @@ pub trait WebRtcBackend {
 /// <https://www.w3.org/TR/webrtc/#rtcsdptype>
 #[derive(Copy, Clone, Hash, Debug, PartialEq, Eq)]
 pub enum SdpType {
-    Answer,
     Offer,
     Pranswer,
+    Answer,
     Rollback,
 }
 
