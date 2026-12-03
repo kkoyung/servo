@@ -13,6 +13,7 @@ use js::rust::{HandleObject, HandleValue};
 use malloc_size_of_derive::MallocSizeOf;
 use rustc_hash::FxHashMap;
 use script_bindings::cell::DomRefCell;
+use script_bindings::domstring::TracedDOMString;
 use script_bindings::reflector::reflect_weak_referenceable_dom_object_with_proto;
 use servo_media::ServoMedia;
 use servo_media::streams::MediaStreamType;
@@ -32,7 +33,7 @@ use crate::dom::bindings::codegen::Bindings::RTCPeerConnectionBinding::{
     RTCSignalingState,
 };
 use crate::dom::bindings::codegen::Bindings::RTCSessionDescriptionBinding::{
-    RTCSdpType, RTCSessionDescriptionInit,
+    RTCSdpType, RTCSessionDescriptionInit, RTCLocalSessionDescriptionInit,
 };
 use crate::dom::bindings::codegen::UnionTypes::{MediaStreamTrackOrString, StringOrStringSequence};
 use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
@@ -88,8 +89,8 @@ pub(crate) struct RTCPeerConnection {
     // data_channels
     operations: DomRefCell<VecDeque<ChainedOperation>>,
     update_negotiation_needed_flag_on_empty_chain: Cell<bool>,
-    // last_created_offer
-    // last_created_answer
+    last_created_offer: DomRefCell<TracedDOMString>,
+    last_created_answer: DomRefCell<TracedDOMString>,
     // early_candidates
     // signaling_state
     // iceconnection_state
@@ -203,6 +204,8 @@ impl RTCPeerConnection {
             is_closed: Cell::new(false),
             operations: Default::default(),
             update_negotiation_needed_flag_on_empty_chain: Cell::new(false),
+            last_created_offer: Default::default(),
+            last_created_answer: Default::default(),
             pending_local_description: Default::default(),
             current_local_description: Default::default(),
             pending_remote_description: Default::default(),
@@ -333,6 +336,54 @@ impl RTCPeerConnection {
         promise
     }
 
+    /// <https://w3c.github.io/webrtc-pc/#set-local-description>
+    fn set_local_session_description(
+        &self,
+        cx: &mut CurrentRealm,
+        description: RTCSessionDescriptionInit,
+    ) -> RootedPromise {
+        // To set a local session description description on an RTCPeerConnection object connection,
+        // set the session description description on connection with the additional value false.
+        self.set_session_description(cx, description, false)
+    }
+
+    /// <https://w3c.github.io/webrtc-pc/#set-remote-description>
+    fn set_remote_session_description(
+        &self,
+        cx: &mut CurrentRealm,
+        description: RTCSessionDescriptionInit,
+    ) -> RootedPromise {
+        // To set a remote session description description on an RTCPeerConnection object
+        // connection, set the session description description on connection with the additional
+        // value true.
+        self.set_session_description(cx, description, true)
+    }
+
+    /// <https://w3c.github.io/webrtc-pc/#set-description>
+    fn set_session_description(
+        &self,
+        cx: &mut CurrentRealm,
+        description: RTCSessionDescriptionInit,
+        remote: bool,
+    ) -> RootedPromise {
+        // Step 1. Let p be a new promise.
+        let promise = Promise::new_in_realm(cx);
+
+        // TODO:
+        // Step 2. If description.type is "rollback" and connection.[[SignalingState]] is either
+        // "stable", "have-local-pranswer", or "have-remote-pranswer", then reject p with a newly
+        // created InvalidStateError and abort these steps.
+        // Step 3. Let jsepSetOfTransceivers be a shallow copy of connection's set of transceivers.
+        // Step 4. In parallel, start the process to apply description as described in [RFC9429]
+        // (section 5.5. and section 5.6.), with these additional restrictions:
+
+        // FIXME: Remove this when the algorithm is implemented.
+        promise.reject_error(cx, Error::NotSupported(Some("Have not yet supported".into())));
+
+        // Step 5. Return p.
+        promise
+    }
+
     /// <https://w3c.github.io/webrtc-pc/#set-the-configuration>
     fn set_configuration(&self, no_gc: &NoGC, configuration: &RTCConfiguration) -> ErrorResult {
         // Step 1. Let connection be the target RTCPeerConnection object.
@@ -418,9 +469,19 @@ impl RTCPeerConnection {
 
     /// <https://w3c.github.io/webrtc-pc/#dfn-creating-an-offer>
     fn create_offer(&self, cx: &mut CurrentRealm, promise_handler: &PromiseNativeHandler) -> RootedPromise {
-        // TODO:
         // Step 1. If connection.[[SignalingState]] is neither "stable" nor "have-local-offer",
         // return a promise rejected with a newly created InvalidStateError.
+        if !matches!(
+            self.signaling_state.get(),
+            RTCSignalingState::Stable | RTCSignalingState::Have_local_offer
+        ) {
+            let promise = Promise::new_in_realm(cx);
+            promise.reject_error(cx,Error::InvalidState(Some(
+                r#"The connection.[[SignalingState]] is neither "stable" nor "have-local-offer""#
+                    .into()
+            )));
+            return promise;
+        }
 
         // Step 2. Let p be a new promise.
         let promise = Promise::new_in_realm(cx);
@@ -483,6 +544,7 @@ impl RTCPeerConnection {
         // Step 3. Given the information that was obtained from previous inspection, the current
         // state of connection and its RTCRtpTransceivers, generate an SDP offer, sdpString, as
         // described in [RFC9429] (section 5.2.).
+        let trusted_connection = Trusted::new(self);
         let trusted_promise = TrustedPromise::from(&promise);
         let networking_task_source = self
             .global()
@@ -495,6 +557,7 @@ impl RTCPeerConnection {
             .expect("RTCPeerConnection should have a WebRtcController")
             .create_offer(Box::new(move |session_description| {
                 networking_task_source.queue(task!(created_offer: move |cx| {
+                    let connection = trusted_connection.root();
                     let promise = trusted_promise.root(cx);
 
                     // Step 4. Let offer be a newly created RTCSessionDescriptionInit dictionary
@@ -502,11 +565,14 @@ impl RTCPeerConnection {
                     // initialized to sdpString.
                     let offer = RTCSessionDescriptionInit {
                         type_: RTCSdpType::Offer,
-                        sdp: session_description.sdp.into(),
+                        sdp: session_description.sdp.clone().into(),
                     };
 
-                    // TODO:
                     // Step 5. Set the [[LastCreatedOffer]] internal slot to sdpString.
+                    {
+                        let mut last_created_offer = connection.last_created_offer.safe_borrow_mut(cx);
+                        *last_created_offer = session_description.sdp.into();
+                    }
 
                     // Step 6. Resolve p with offer.
                     promise.resolve_native(cx, &offer);
@@ -1051,53 +1117,61 @@ impl RTCPeerConnectionMethods<crate::DomTypeHolder> for RTCPeerConnection {
         self.pending_remote_description.get()
     }
 
-    /// <https://w3c.github.io/webrtc-pc/#dom-rtcpeerconnection-setlocaldescription>
+    /// <https://w3c.github.io/webrtc-pc/#dom-peerconnection-setlocaldescription>
     fn SetLocalDescription(
         &self,
-        current_realm: &mut CurrentRealm,
-        desc: &RTCSessionDescriptionInit,
+        cx: &mut CurrentRealm,
+        description: &RTCLocalSessionDescriptionInit,
     ) -> RootedPromise {
+        // Step 1. Let description be the method's first argument.
+        // Step 2. Let connection be the RTCPeerConnection object on which the method was invoked.
+
+        // Step 3. Let sdp be description.sdp.
+        // Step 4. Return the result of chaining the following steps to connection's operations
+        // chain:
+        self.chain_operation(cx, Operation::SetLocalDescription(description.clone()))
+
         // XXXManishearth validate the current state
-        let p = Promise::new_in_realm(current_realm);
-        let this = Trusted::new(self);
-        let desc: SessionDescription = desc.convert();
-        let trusted_promise = TrustedPromise::from(&p);
-        let task_source = self
-            .global()
-            .task_manager()
-            .networking_task_source()
-            .to_sendable();
-        self.controller
-            .borrow()
-            .as_ref()
-            .unwrap()
-            .set_local_description(
-                desc.clone(),
-                Box::new(move || {
-                    task_source.queue(task!(local_description_set: move |current_realm| {
-                        // XXXManishearth spec actually asks for an intricate
-                        // dance between pending/current local/remote descriptions
-                        let this = this.root();
-                        let desc = desc.convert();
-                        let desc = RTCSessionDescription::new(
-                            current_realm,
-                            this.global().as_window(),
-                            None,
-                            &desc,
-                        );
-                        this.local_description.set(Some(&desc));
-                        trusted_promise.root(current_realm).resolve_native(current_realm, &())
-                    }));
-                }),
-            );
-
-        // FIXME: Remove this promise rejection when implementing the backend part of this method.
-        p.reject_error(
-            current_realm,
-            Error::NotSupported(Some("Not supported this method".into())),
-        );
-
-        p
+        // let p = Promise::new_in_realm(current_realm);
+        // let this = Trusted::new(self);
+        // let desc: SessionDescription = desc.convert();
+        // let trusted_promise = TrustedPromise::from(&p);
+        // let task_source = self
+        //     .global()
+        //     .task_manager()
+        //     .networking_task_source()
+        //     .to_sendable();
+        // self.controller
+        //     .borrow()
+        //     .as_ref()
+        //     .unwrap()
+        //     .set_local_description(
+        //         desc.clone(),
+        //         Box::new(move || {
+        //             task_source.queue(task!(local_description_set: move |current_realm| {
+        //                 // XXXManishearth spec actually asks for an intricate
+        //                 // dance between pending/current local/remote descriptions
+        //                 let this = this.root();
+        //                 let desc = desc.convert();
+        //                 let desc = RTCSessionDescription::new(
+        //                     current_realm,
+        //                     this.global().as_window(),
+        //                     None,
+        //                     &desc,
+        //                 );
+        //                 this.local_description.set(Some(&desc));
+        //                 trusted_promise.root(current_realm).resolve_native(current_realm, &())
+        //             }));
+        //         }),
+        //     );
+        //
+        // // FIXME: Remove this promise rejection when implementing the backend part of this method.
+        // p.reject_error(
+        //     current_realm,
+        //     Error::NotSupported(Some("Not supported this method".into())),
+        // );
+        //
+        // p
     }
 
     /// <https://w3c.github.io/webrtc-pc/#dom-rtcpeerconnection-setremotedescription>
@@ -1303,6 +1377,9 @@ enum Operation {
     DoNothing,
     /// <https://w3c.github.io/webrtc-pc/#dfn-creating-an-offer>
     CreateOffer,
+    /// Step 3, and sub-steps of Step 4 of
+    /// <https://w3c.github.io/webrtc-pc/#dom-peerconnection-setlocaldescription>
+    SetLocalDescription(RTCLocalSessionDescriptionInit),
 }
 
 #[derive(Clone, JSTraceable, MallocSizeOf)]
@@ -1334,7 +1411,7 @@ struct RootedOperation {
 
 impl RootedOperation {
     fn execute(&self, cx: &mut CurrentRealm) -> RootedPromise {
-        match self.operation {
+        match &self.operation {
             // Operation demo
             Operation::DoNothing => {
                 // Step 1. Let p be a new promise.
@@ -1359,7 +1436,96 @@ impl RootedOperation {
                 // Step 3. Return p.
                 promise
             },
+            // <https://w3c.github.io/webrtc-pc/#dfn-creating-an-offer>
             Operation::CreateOffer => self.connection.create_offer(cx, &self.promise_handler),
+            // Step 3, and sub-steps of Step 4 of
+            // <https://w3c.github.io/webrtc-pc/#dom-peerconnection-setlocaldescription>
+            Operation::SetLocalDescription(description) => {
+                // Step 3. Let sdp be description.sdp.
+                let mut sdp = description.sdp.clone();
+
+                // Step 4.1. Let type be description.type if present, or "offer" if not present and
+                // connection.[[SignalingState]] is either "stable", "have-local-offer", or
+                // "have-remote-pranswer"; otherwise "answer".
+                let type_ = description.type_.as_ref().cloned().unwrap_or_else(|| {
+                    if matches!(
+                        self.connection.signaling_state.get(),
+                        RTCSignalingState::Stable |
+                        RTCSignalingState::Have_local_offer |
+                        RTCSignalingState::Have_remote_pranswer
+                    ) {
+                        RTCSdpType::Offer
+                    } else {
+                        RTCSdpType::Answer
+                    }
+                });
+
+                // Step 4.2. If type is "offer", and sdp is not the empty string and not equal to
+                // connection.[[LastCreatedOffer]], then return a promise rejected with a newly
+                // created InvalidModificationError and abort these steps.
+                if type_ == RTCSdpType::Offer &&
+                    sdp != "" &&
+                    *sdp != *self.connection.last_created_offer.borrow()
+                {
+                    let promise = Promise::new_in_realm(cx);
+                    promise.reject_error(cx,Error::InvalidModification(Some(
+                        "Invalid modification on local description".into()
+                    )));
+                    return promise;
+                }
+
+                // Step 4.3. If type is "answer" or "pranswer", and sdp is not the empty string and
+                // not equal to connection.[[LastCreatedAnswer]], then return a promise rejected
+                // with a newly created InvalidModificationError and abort these steps.
+                if matches!(type_, RTCSdpType::Answer | RTCSdpType::Pranswer) &&
+                    sdp != "" &&
+                    *sdp != *self.connection.last_created_answer.borrow()
+                {
+                    let promise = Promise::new_in_realm(cx);
+                    promise.reject_error(cx,Error::InvalidModification(Some(
+                        "Invalid modification on local description".into()
+                    )));
+                    return promise;
+                }
+
+                // Step 4.4. If sdp is the empty string, and type is "offer", then run the following
+                // sub steps:
+                if sdp == "" && type_ == RTCSdpType::Offer {
+                    // Step 4.4.1. Set sdp to the value of connection.[[LastCreatedOffer]].
+                    sdp = self.connection.last_created_offer.borrow().clone().root();
+
+                    // TODO:
+                    // Step 4.4.2. If sdp is the empty string, or if it no longer accurately
+                    // represents the offerer's system state of connection, then let p be the result
+                    // of creating an offer with connection, and return the result of reacting to p
+                    // with a fulfillment step that sets the local session description indicated by
+                    // its first argument.
+                }
+
+
+                // Step 4.5. If sdp is the empty string, and type is "answer" or "pranswer", then
+                // run the following sub steps:
+                if sdp == "" && matches!(type_, RTCSdpType::Answer | RTCSdpType::Pranswer) {
+                    // Step 4.5.1. Set sdp to the value of connection.[[LastCreatedAnswer]].
+                    sdp = self.connection.last_created_answer.borrow().clone().root();
+
+                    // TODO:
+                    // Step 4.5.2. If sdp is the empty string, or if it no longer accurately
+                    // represents the answerer's system state of connection, then let p be the
+                    // result of creating an answer with connection, and return the result of
+                    // reacting to p with the following fulfillment steps:
+                    // Step 4.5.2.1. Let answer be the first argument to these fulfillment steps.
+                    // Step 4.5.2.2. Return the result of setting the local session description
+                    // indicated by {type, answer.sdp}.
+                }
+
+                // Step 4.6. Return the result of setting the local session description indicated by
+                // {type, sdp}.
+                self.connection.set_local_session_description(cx, RTCSessionDescriptionInit {
+                    type_,
+                    sdp,
+                })
+            },
         }
     }
 }
