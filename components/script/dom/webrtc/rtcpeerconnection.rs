@@ -1083,8 +1083,7 @@ impl RTCPeerConnectionMethods<crate::DomTypeHolder> for RTCPeerConnection {
                             current_realm,
                             this.global().as_window(),
                             None,
-                            desc.type_,
-                            desc.sdp,
+                            &desc,
                         );
                         this.local_description.set(Some(&desc));
                         trusted_promise.root(current_realm).resolve_native(current_realm, &())
@@ -1133,8 +1132,7 @@ impl RTCPeerConnectionMethods<crate::DomTypeHolder> for RTCPeerConnection {
                             current_realm,
                             this.global().as_window(),
                             None,
-                            desc.type_,
-                            desc.sdp,
+                            &desc,
                         );
                         this.remote_description.set(Some(&desc));
                         trusted_promise.root(current_realm).resolve_native(current_realm, &())

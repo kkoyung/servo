@@ -11,7 +11,6 @@ use script_bindings::reflector::{Reflector, reflect_dom_object_with_proto};
 use crate::dom::bindings::codegen::Bindings::RTCSessionDescriptionBinding::{
     RTCSdpType, RTCSessionDescriptionInit, RTCSessionDescriptionMethods,
 };
-use crate::dom::bindings::error::Fallible;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::bindings::str::DOMString;
 use crate::dom::window::Window;
@@ -19,16 +18,18 @@ use crate::dom::window::Window;
 #[dom_struct]
 pub(crate) struct RTCSessionDescription {
     reflector: Reflector,
-    ty: RTCSdpType,
+    /// <https://w3c.github.io/webrtc-pc/#dom-rtcsessiondescription-type>
+    type_: RTCSdpType,
+    /// <https://w3c.github.io/webrtc-pc/#dom-rtcsessiondescription-sdp>
     sdp: TracedDOMString,
 }
 
 impl RTCSessionDescription {
-    pub(crate) fn new_inherited(ty: RTCSdpType, sdp: DOMString) -> RTCSessionDescription {
+    pub(crate) fn new_inherited(description: &RTCSessionDescriptionInit) -> RTCSessionDescription {
         RTCSessionDescription {
             reflector: Reflector::new(),
-            ty,
-            sdp: sdp.traced(),
+            type_: description.type_,
+            sdp: description.sdp.clone().traced(),
         }
     }
 
@@ -36,12 +37,11 @@ impl RTCSessionDescription {
         cx: &mut JSContext,
         window: &Window,
         proto: Option<HandleObject>,
-        ty: RTCSdpType,
-        sdp: DOMString,
+        description: &RTCSessionDescriptionInit,
     ) -> DomRoot<RTCSessionDescription> {
         reflect_dom_object_with_proto(
             cx,
-            Box::new(RTCSessionDescription::new_inherited(ty, sdp)),
+            Box::new(RTCSessionDescription::new_inherited(description)),
             window,
             proto,
         )
@@ -54,20 +54,22 @@ impl RTCSessionDescriptionMethods<crate::DomTypeHolder> for RTCSessionDescriptio
         cx: &mut JSContext,
         window: &Window,
         proto: Option<HandleObject>,
-        config: &RTCSessionDescriptionInit,
-    ) -> Fallible<DomRoot<RTCSessionDescription>> {
-        Ok(RTCSessionDescription::new(
+        description: &RTCSessionDescriptionInit,
+    ) -> DomRoot<RTCSessionDescription> {
+        // The RTCSessionDescription() constructor takes a dictionary argument, description, whose
+        // content is used to initialize the new RTCSessionDescription object. This constructor is
+        // deprecated; it exists for legacy compatibility reasons only.
+        RTCSessionDescription::new(
             cx,
             window,
             proto,
-            config.type_,
-            config.sdp.clone(),
-        ))
+            description,
+        )
     }
 
     /// <https://w3c.github.io/webrtc-pc/#dom-rtcsessiondescription-type>
     fn Type(&self) -> RTCSdpType {
-        self.ty
+        self.type_
     }
 
     /// <https://w3c.github.io/webrtc-pc/#dom-rtcsessiondescription-sdp>
