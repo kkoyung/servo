@@ -369,16 +369,55 @@ impl RTCPeerConnection {
         // Step 1. Let p be a new promise.
         let promise = Promise::new_in_realm(cx);
 
-        // TODO:
         // Step 2. If description.type is "rollback" and connection.[[SignalingState]] is either
         // "stable", "have-local-pranswer", or "have-remote-pranswer", then reject p with a newly
         // created InvalidStateError and abort these steps.
+        if description.type_ == RTCSdpType::Rollback &&
+            matches!(self.signaling_state.get(),
+                RTCSignalingState::Stable |
+                RTCSignalingState::Have_local_pranswer |
+                RTCSignalingState::Have_remote_pranswer)
+        {
+            promise.reject_error(cx, Error::InvalidState(Some(concat!(
+                r#"The description.type is "rollback" and connection.[[SignalingState]] is "#,
+                r#"either "stable", "have-local-pranswer", or "have-remote-pranswer""#
+            ).into())));
+        }
+
+        // TODO:
         // Step 3. Let jsepSetOfTransceivers be a shallow copy of connection's set of transceivers.
+
         // Step 4. In parallel, start the process to apply description as described in [RFC9429]
         // (section 5.5. and section 5.6.), with these additional restrictions:
+        let session_description = SessionDescription {
+            sdp: description.sdp.into(),
+            type_: match description.type_ {
+                RTCSdpType::Offer => SdpType::Offer,
+                RTCSdpType::Pranswer => SdpType::Pranswer,
+                RTCSdpType::Answer => SdpType::Answer,
+                RTCSdpType::Rollback => SdpType::Rollback,
+            },
+        };
+        let trusted_connection = Trusted::new(self);
+        let trusted_promise = TrustedPromise::from(&promise);
+        let networking_task_source = self
+            .global()
+            .task_manager()
+            .networking_task_source()
+            .to_sendable();
+        self.controller
+            .safe_borrow_mut(cx)
+            .as_ref()
+            .expect("RTCPeerConnection should have a WebRtcController")
+            .set_local_description(session_description, Box::new(move || {
+                networking_task_source.queue(task!(set_session_description: move |cx| {
+                    let connection = trusted_connection.root();
+                    let promise = trusted_promise.root(cx);
 
-        // FIXME: Remove this when the algorithm is implemented.
-        promise.reject_error(cx, Error::NotSupported(Some("Have not yet supported".into())));
+                    // TODO: Sub-steps of Step 4
+                    promise.resolve_native(cx, &());
+                }))
+            }));
 
         // Step 5. Return p.
         promise
