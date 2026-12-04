@@ -393,17 +393,7 @@ impl RTCPeerConnection {
         // TODO:
         // Step 3. Let jsepSetOfTransceivers be a shallow copy of connection's set of transceivers.
 
-        // Step 4. In parallel, start the process to apply description as described in [RFC9429]
-        // (section 5.5. and section 5.6.), with these additional restrictions:
-        let session_description = SessionDescription {
-            sdp: description.sdp.into(),
-            type_: match description.type_ {
-                RTCSdpType::Offer => SdpType::Offer,
-                RTCSdpType::Pranswer => SdpType::Pranswer,
-                RTCSdpType::Answer => SdpType::Answer,
-                RTCSdpType::Rollback => SdpType::Rollback,
-            },
-        };
+        // Prepare the callback function for Step 4.5.
         let trusted_connection = Trusted::new(self);
         let trusted_promise = TrustedPromise::from(&promise);
         let networking_task_source = self
@@ -411,28 +401,83 @@ impl RTCPeerConnection {
             .task_manager()
             .networking_task_source()
             .to_sendable();
-        self.controller
-            .safe_borrow_mut(cx)
-            .as_ref()
-            .expect("RTCPeerConnection should have a WebRtcController")
-            .set_local_description(session_description, Box::new(move || {
-                networking_task_source.queue(task!(set_session_description: move |cx| {
-                    let connection = trusted_connection.root();
-                    let promise = trusted_promise.root(cx);
+        let failure_callback = Box::new(move || {
+            networking_task_source.queue(task!(set_session_description_failure: move |cx| {
+                let connection = trusted_connection.root();
+                let promise = trusted_promise.root(cx);
 
-                    // TODO: Sub-steps of Step 4
-                    // For now, to avoid blocking the script, we unconditionally fire an event named
-                    // signalingstatechange at connection, and resolve p with undefined.
-                    connection.upcast::<EventTarget>().fire_event(cx, atom!("signalingstatechange"));
-                    promise.resolve_native(cx, &());
-                }))
+                // Step 4.5.1. If connection.[[IsClosed]] is true, then abort these steps.
+                if connection.is_closed.get() {
+                    return;
+                }
+
+                // TODO: Step 4.5.2 to 4.5.6
+
+                // Step 4.5.7. For all other errors, reject p with a newly created OperationError.
+                promise.reject_error(cx, Error::Operation(Some(
+                    "Failed to apply the session description".into()
+                )));
             }));
+        });
+
+        // Prepare the callback function for Step 4.6.
+        let trusted_connection = Trusted::new(self);
+        let trusted_promise = TrustedPromise::from(&promise);
+        let networking_task_source = self
+            .global()
+            .task_manager()
+            .networking_task_source()
+            .to_sendable();
+        let success_callback = Box::new(move || {
+            networking_task_source.queue(task!(set_session_description_success: move |cx| {
+                let connection = trusted_connection.root();
+                let promise = trusted_promise.root(cx);
+
+                // Step 4.6.1. If connection.[[IsClosed]] is true, then abort these steps.
+                if connection.is_closed.get() {
+                    return;
+                }
+
+                // TODO: Step 4.6.2 to 4.6.14
+
+                // Step 4.6.15. If connection.[[SignalingState]] changed above, fire an event named
+                // signalingstatechange at connection.
+                // FIXME: For now, we unconditionally fire the event.
+                connection.upcast::<EventTarget>().fire_event(cx, atom!("signalingstatechange"));
+
+                // TODO: Step 4.6.16 to 4.6.20
+
+                // Step 4.6.21. Resolve p with undefined.
+                promise.resolve_native(cx, &());
+            }));
+        });
+
+        // Step 4. In parallel, start the process to apply description as described in [RFC9429]
+        // (section 5.5. and section 5.6.), with these additional restrictions.
+        //
+        // TODO: Step 4.1 to 4.4
+        if !remote {
+            let _ = self.process_local_description(
+                cx,
+                &description,
+                failure_callback,
+                success_callback,
+            );
+        } else {
+            let _ = self.process_remote_description(
+                cx,
+                &description,
+                failure_callback,
+                success_callback,
+            );
+        }
 
         // Step 5. Return p.
         promise
     }
 
     /// <https://w3c.github.io/webrtc-pc/#set-the-configuration>
+    /// FIXME: Take &mut CurrentRealm, instead of NoGC.
     fn set_configuration(&self, no_gc: &NoGC, configuration: &RTCConfiguration) -> ErrorResult {
         // Step 1. Let connection be the target RTCPeerConnection object.
 
@@ -607,6 +652,8 @@ impl RTCPeerConnection {
                 networking_task_source.queue(task!(created_offer: move |cx| {
                     let connection = trusted_connection.root();
                     let promise = trusted_promise.root(cx);
+
+                    // TODO: Sub-steps of Step 3.
 
                     // Step 4. Let offer be a newly created RTCSessionDescriptionInit dictionary
                     // with its type member initialized to the string "offer" and its sdp member
@@ -915,6 +962,155 @@ impl RTCPeerConnection {
                     }
                 }));
             }));
+    }
+
+    /// <https://www.rfc-editor.org/info/rfc9429/#section-5.5>
+    /// FIXME: Returned type.
+    fn process_local_description(
+        &self,
+        cx: &mut CurrentRealm,
+        session_description: &RTCSessionDescriptionInit,
+        _failure_callback: Box<dyn FnOnce() + Send + 'static>,
+        success_callback: Box<dyn FnOnce() + Send + 'static>,
+    ) -> Result<(), ()> {
+        // If the description is of type "rollback", follow the processing defined in Section
+        // 5.7 and skip the processing described in the rest of this section.
+        if session_description.type_ == RTCSdpType::Rollback {
+            // TODO: <https://www.rfc-editor.org/info/rfc9429/#section-5.7>
+            return Ok(());
+        }
+
+        // Otherwise, the type of the SessionDescription is checked against the current state of
+        // the PeerConnection:
+        //
+        //     If the type is "offer", the PeerConnection state MUST be either "stable" or
+        //     "have-local-offer".
+        //
+        //     If the type is "pranswer" or "answer", the PeerConnection state MUST be either
+        //     "have-remote-offer" or "have-local-pranswer".
+        //
+        // If the type is not correct for the current state, processing MUST stop and an error
+        // MUST be returned.
+        if session_description.type_ == RTCSdpType::Offer &&
+            !matches!(self.signaling_state.get(),
+                RTCSignalingState::Stable | RTCSignalingState::Have_local_offer
+            )
+        {
+            return Err(());
+        }
+        if matches!(session_description.type_, RTCSdpType::Pranswer | RTCSdpType::Answer) &&
+            !matches!(self.signaling_state.get(),
+                RTCSignalingState::Have_remote_offer | RTCSignalingState::Have_local_pranswer
+            )
+        {
+            return Err(());
+        }
+
+        // The SessionDescription is then checked to ensure that its contents are identical to
+        // those generated in the last call to createOffer/createAnswer, and thus have not been
+        // altered, as discussed in Section 5.4; otherwise, processing MUST stop and an error
+        // MUST be returned.
+        if session_description.type_ == RTCSdpType::Offer {
+            if *session_description.sdp != *self.last_created_offer.borrow() {
+                return Err(());
+            }
+        } else if matches!(session_description.type_, RTCSdpType::Answer | RTCSdpType::Pranswer) {
+            if *session_description.sdp != *self.last_created_answer.borrow() {
+                return Err(());
+            }
+        }
+
+        // Next, the SessionDescription is parsed into a data structure, as described in Section
+        // 5.8 below.
+        // Finally, the parsed SessionDescription is applied as described in Section 5.9 below.
+        let session_description = SessionDescription {
+            sdp: session_description.sdp.clone().into(),
+            type_: match session_description.type_ {
+                RTCSdpType::Offer => SdpType::Offer,
+                RTCSdpType::Pranswer => SdpType::Pranswer,
+                RTCSdpType::Answer => SdpType::Answer,
+                RTCSdpType::Rollback => SdpType::Rollback,
+            },
+        };
+        // FIXME: Provide failure_callback to set_local_description
+        let _ = self.controller
+            .safe_borrow_mut(cx)
+            .as_ref()
+            .expect("RTCPeerConnection should have a WebRtcController")
+            .set_local_description(
+                session_description,
+                success_callback,
+            );
+
+        Ok(())
+    }
+
+    /// <https://www.rfc-editor.org/info/rfc9429/#section-5.6>
+    /// FIXME: Returned type.
+    fn process_remote_description(
+        &self,
+        cx: &mut CurrentRealm,
+        session_description: &RTCSessionDescriptionInit,
+        _failure_callback: Box<dyn FnOnce() + Send + 'static>,
+        success_callback: Box<dyn FnOnce() + Send + 'static>,
+    ) -> Result<(), ()> {
+        // If the description is of type "rollback", follow the processing defined in Section 5.7
+        // and skip the processing described in the rest of this section.
+        if session_description.type_ == RTCSdpType::Rollback {
+            // TODO: <https://www.rfc-editor.org/info/rfc9429/#section-5.7>
+            return Ok(());
+        }
+
+        // Otherwise, the type of the SessionDescription is checked against the current state of the
+        // PeerConnection:
+        //
+        //     If the type is "offer", the PeerConnection state MUST be either "stable" or
+        //     "have-remote-offer".
+        //
+        //     If the type is "pranswer" or "answer", the PeerConnection state MUST be either
+        //     "have-local-offer" or "have-remote-pranswer".
+        //
+        // If the type is not correct for the current state, processing MUST stop and an error MUST
+        // be returned.
+        if session_description.type_ == RTCSdpType::Offer &&
+            !matches!(self.signaling_state.get(),
+                RTCSignalingState::Stable | RTCSignalingState::Have_remote_offer
+            )
+        {
+            return Err(());
+        }
+        if matches!(session_description.type_, RTCSdpType::Pranswer | RTCSdpType::Answer) &&
+            !matches!(self.signaling_state.get(),
+                RTCSignalingState::Have_local_offer | RTCSignalingState::Have_remote_pranswer
+            )
+        {
+            return Err(());
+        }
+
+        // Next, the SessionDescription is parsed into a data structure, as described in Section 5.8
+        // below. If parsing fails for any reason, processing MUST stop and an error MUST be
+        // returned.
+        // Finally, the parsed SessionDescription is applied as described in Section 5.10 below.
+        let session_description = SessionDescription {
+            sdp: session_description.sdp.clone().into(),
+            type_: match session_description.type_ {
+                RTCSdpType::Offer => SdpType::Offer,
+                RTCSdpType::Pranswer => SdpType::Pranswer,
+                RTCSdpType::Answer => SdpType::Answer,
+                RTCSdpType::Rollback => SdpType::Rollback,
+            },
+        };
+        // FIXME: Provide failure_callback to set_local_description
+        let _ = self.controller
+            .safe_borrow_mut(cx)
+            .as_ref()
+            .expect("RTCPeerConnection should have a WebRtcController")
+            .set_remote_description(
+                session_description,
+                success_callback,
+            );
+
+        Ok(())
     }
 }
 
