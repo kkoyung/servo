@@ -340,34 +340,40 @@ impl RTCPeerConnection {
     fn set_local_session_description(
         &self,
         cx: &mut CurrentRealm,
+        promise_handler: &PromiseNativeHandler,
         description: RTCSessionDescriptionInit,
     ) -> RootedPromise {
         // To set a local session description description on an RTCPeerConnection object connection,
         // set the session description description on connection with the additional value false.
-        self.set_session_description(cx, description, false)
+        self.set_session_description(cx, promise_handler, description, false)
     }
 
     /// <https://w3c.github.io/webrtc-pc/#set-remote-description>
     fn set_remote_session_description(
         &self,
         cx: &mut CurrentRealm,
+        promise_handler: &PromiseNativeHandler,
         description: RTCSessionDescriptionInit,
     ) -> RootedPromise {
         // To set a remote session description description on an RTCPeerConnection object
         // connection, set the session description description on connection with the additional
         // value true.
-        self.set_session_description(cx, description, true)
+        self.set_session_description(cx, promise_handler, description, true)
     }
 
     /// <https://w3c.github.io/webrtc-pc/#set-description>
     fn set_session_description(
         &self,
         cx: &mut CurrentRealm,
+        promise_handler: &PromiseNativeHandler,
         description: RTCSessionDescriptionInit,
         remote: bool,
     ) -> RootedPromise {
         // Step 1. Let p be a new promise.
         let promise = Promise::new_in_realm(cx);
+
+        // Append the prepared promise handler.
+        promise.append_native_handler(cx, promise_handler);
 
         // Step 2. If description.type is "rollback" and connection.[[SignalingState]] is either
         // "stable", "have-local-pranswer", or "have-remote-pranswer", then reject p with a newly
@@ -415,6 +421,9 @@ impl RTCPeerConnection {
                     let promise = trusted_promise.root(cx);
 
                     // TODO: Sub-steps of Step 4
+                    // For now, to avoid blocking the script, we unconditionally fire an event named
+                    // signalingstatechange at connection, and resolve p with undefined.
+                    connection.upcast::<EventTarget>().fire_event(cx, atom!("signalingstatechange"));
                     promise.resolve_native(cx, &());
                 }))
             }));
@@ -1450,6 +1459,9 @@ struct RootedOperation {
 
 impl RootedOperation {
     fn execute(&self, cx: &mut CurrentRealm) -> RootedPromise {
+        // NOTE: Remember to pass down &self.promise_handler, and append the handler to the returned
+        // promise.
+
         match &self.operation {
             // Operation demo
             Operation::DoNothing => {
@@ -1560,10 +1572,14 @@ impl RootedOperation {
 
                 // Step 4.6. Return the result of setting the local session description indicated by
                 // {type, sdp}.
-                self.connection.set_local_session_description(cx, RTCSessionDescriptionInit {
-                    type_,
-                    sdp,
-                })
+                self.connection.set_local_session_description(
+                    cx,
+                    &self.promise_handler,
+                    RTCSessionDescriptionInit {
+                        type_,
+                        sdp,
+                    },
+                )
             },
         }
     }
