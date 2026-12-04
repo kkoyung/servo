@@ -477,8 +477,7 @@ impl RTCPeerConnection {
     }
 
     /// <https://w3c.github.io/webrtc-pc/#set-the-configuration>
-    /// FIXME: Take &mut CurrentRealm, instead of NoGC.
-    fn set_configuration(&self, no_gc: &NoGC, configuration: &RTCConfiguration) -> ErrorResult {
+    fn set_configuration(&self, cx: &mut JSContext, configuration: &RTCConfiguration) -> ErrorResult {
         // Step 1. Let connection be the target RTCPeerConnection object.
 
         // Step 2. Let oldConfig be connection.[[Configuration]].
@@ -554,7 +553,7 @@ impl RTCPeerConnection {
         // will be discarded, and new candidates will be gathered from the new servers.
 
         // Step 10. Store configuration in the [[Configuration]] internal slot.
-        let mut connection_configuration = self.configuration.safe_borrow_mut(no_gc);
+        let mut connection_configuration = self.configuration.safe_borrow_mut(cx.no_gc());
         *connection_configuration = Some(configuration.clone());
 
         Ok(())
@@ -1187,7 +1186,7 @@ impl RTCPeerConnectionMethods<crate::DomTypeHolder> for RTCPeerConnection {
         // initialized to an empty set.
         //
         // NOTE: Internal slot initialization is in Step 2.
-        connection.set_configuration(cx.no_gc(), configuration)?;
+        connection.set_configuration(cx, configuration)?;
 
         // Step 28. Return connection.
         Ok(connection)
