@@ -40,8 +40,9 @@ pub trait WebRtcControllerBackend: Send {
     fn configure(&mut self, stun_server: &str, policy: BundlePolicy) -> WebRtcResult;
     fn set_remote_description(
         &mut self,
-        _: SessionDescription,
-        cb: Box<dyn FnOnce() + Send + 'static>,
+        description: SessionDescription,
+        failure_callback: Box<dyn FnOnce() + Send + 'static>,
+        success_callback: Box<dyn FnOnce() + Send + 'static>,
     ) -> WebRtcResult;
     fn set_local_description(
         &mut self,

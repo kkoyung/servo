@@ -12,7 +12,7 @@ use servo_media_streams::MediaStreamType;
 use crate::datachannel::{DataChannelEvent, DataChannelId, DataChannelInit, DataChannelMessage};
 use crate::{
     BundlePolicy, DescriptionType, IceCandidate, MediaStreamId, SdpType, SessionDescription,
-    WebRtcBackend, WebRtcControllerBackend, WebRtcSignaller,
+    WebRtcBackend, WebRtcControllerBackend, WebRtcError, WebRtcSignaller,
 };
 
 #[derive(Clone, MallocSizeOf)]
@@ -47,12 +47,13 @@ impl WebRtcController {
     }
     pub fn set_remote_description(
         &self,
-        desc: SessionDescription,
-        cb: Box<dyn FnOnce() + Send + 'static>,
+        description: SessionDescription,
+        failure_callback: Box<dyn FnOnce() + Send + 'static>,
+        success_callback: Box<dyn FnOnce() + Send + 'static>,
     ) {
         let _ = self
             .sender
-            .send(RtcThreadEvent::SetRemoteDescription(desc, cb));
+            .send(RtcThreadEvent::SetRemoteDescription(description, failure_callback, success_callback));
     }
     pub fn set_local_description(
         &self,
@@ -109,7 +110,11 @@ impl Drop for WebRtcController {
 
 pub enum RtcThreadEvent {
     ConfigureStun(String, BundlePolicy),
-    SetRemoteDescription(SessionDescription, Box<dyn FnOnce() + Send + 'static>),
+    SetRemoteDescription(
+        SessionDescription,
+        Box<dyn FnOnce() + Send + 'static>,
+        Box<dyn FnOnce() + Send + 'static>,
+    ),
     SetLocalDescription(SessionDescription, Box<dyn FnOnce() + Send + 'static>),
     AddIceCandidate(IceCandidate),
     CreateOffer(Box<dyn FnOnce(SessionDescription) + Send + 'static>),
@@ -149,8 +154,8 @@ pub fn handle_rtc_event(
 ) -> bool {
     let result = match event {
         RtcThreadEvent::ConfigureStun(server, policy) => controller.configure(&server, policy),
-        RtcThreadEvent::SetRemoteDescription(desc, cb) => {
-            controller.set_remote_description(desc, cb)
+        RtcThreadEvent::SetRemoteDescription(description, failure_callback, success_callback) => {
+            controller.set_remote_description(description, failure_callback, success_callback)
         },
         RtcThreadEvent::SetLocalDescription(desc, cb) => controller.set_local_description(desc, cb),
         RtcThreadEvent::AddIceCandidate(candidate) => controller.add_ice_candidate(candidate),

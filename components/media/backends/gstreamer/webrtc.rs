@@ -101,6 +101,7 @@ impl WebRtcControllerBackend for GStreamerWebRtcController {
     fn set_remote_description(
         &mut self,
         desc: SessionDescription,
+        _: Box<dyn FnOnce() + Send + 'static>,
         cb: Box<dyn FnOnce() + Send + 'static>,
     ) -> WebRtcResult {
         self.set_description(desc, DescriptionType::Remote, cb)

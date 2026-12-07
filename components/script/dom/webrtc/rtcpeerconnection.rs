@@ -286,7 +286,7 @@ impl RTCPeerConnection {
         promise.append_native_handler(cx, &chained_promise_handler);
 
         // Prepare promise handler for the promise returned by the operation, which performs Step
-        // 7.1 - 7.3 of <https://w3c.github.io/webrtc-pc/#chain-an-asynchronous-operation>.
+        // 7.1 - 7.3.
         rooted!(&in(cx) let mut operation_promise_fulfillment_handler =
             Some(OperationPromiseFulfillmentHandler {
                 connection: Dom::from_ref(self),
@@ -340,40 +340,60 @@ impl RTCPeerConnection {
     fn set_local_session_description(
         &self,
         cx: &mut CurrentRealm,
-        promise_handler: &PromiseNativeHandler,
-        description: RTCSessionDescriptionInit,
+        description: &RTCSessionDescriptionInit,
+        returned_promise: Option<&TracedPromise>,
+        promise_handler: Option<&PromiseNativeHandler>,
     ) -> RootedPromise {
         // To set a local session description description on an RTCPeerConnection object connection,
         // set the session description description on connection with the additional value false.
-        self.set_session_description(cx, promise_handler, description, false)
+        self.set_session_description(cx, description, false, returned_promise, promise_handler)
     }
 
     /// <https://w3c.github.io/webrtc-pc/#set-remote-description>
     fn set_remote_session_description(
         &self,
         cx: &mut CurrentRealm,
-        promise_handler: &PromiseNativeHandler,
-        description: RTCSessionDescriptionInit,
+        description: &RTCSessionDescriptionInit,
+        returned_promise: Option<&TracedPromise>,
+        promise_handler: Option<&PromiseNativeHandler>,
     ) -> RootedPromise {
         // To set a remote session description description on an RTCPeerConnection object
         // connection, set the session description description on connection with the additional
         // value true.
-        self.set_session_description(cx, promise_handler, description, true)
+        self.set_session_description(cx, description, true, returned_promise, promise_handler)
     }
 
     /// <https://w3c.github.io/webrtc-pc/#set-description>
+    ///
+    /// When the `returned_promise` argument is set to `None`, this function creates and returns a
+    /// new promise, as described in <https://w3c.github.io/webrtc-pc/#set-description>.
+    /// However, when this function is called in an asynchronous step, and you want to get the
+    /// returned promise before the function actually run, you can create a promise by yourself, and
+    /// provide it to the function via the `returned_promise` argument. Then, the function use the
+    /// provided promise, insteaa of creating a new promise.
+    ///
+    /// You can provide a [`PromiseNativeHandler`] via the `promise_handler` argument to set up a
+    /// fulfillment step and/or a rejection step for the returned promise.
     fn set_session_description(
         &self,
         cx: &mut CurrentRealm,
-        promise_handler: &PromiseNativeHandler,
-        description: RTCSessionDescriptionInit,
+        description: &RTCSessionDescriptionInit,
         remote: bool,
+        returned_promise: Option<&TracedPromise>,
+        promise_handler: Option<&PromiseNativeHandler>,
     ) -> RootedPromise {
         // Step 1. Let p be a new promise.
-        let promise = Promise::new_in_realm(cx);
-
-        // Append the prepared promise handler.
-        promise.append_native_handler(cx, promise_handler);
+        //
+        // NOTE:
+        // - If `returned_promise` is provided, set p to `returned_promise`, instead of creating a
+        //   new promise.
+        // - If `promise_handler` is provided, append the `promise_handler` to p.
+        let promise = returned_promise
+            .map(|traced_promise| traced_promise.root(cx))
+            .unwrap_or(Promise::new_in_realm(cx));
+        if let Some(promise_handler) = promise_handler {
+            promise.append_native_handler(cx, promise_handler);
+        }
 
         // Step 2. If description.type is "rollback" and connection.[[SignalingState]] is either
         // "stable", "have-local-pranswer", or "have-remote-pranswer", then reject p with a newly
@@ -456,20 +476,35 @@ impl RTCPeerConnection {
         // (section 5.5. and section 5.6.), with these additional restrictions.
         //
         // TODO: Step 4.1 to 4.4
+        // TODO: failure_callback for set_local_description
+        let description = SessionDescription {
+            sdp: description.sdp.clone().into(),
+            type_: match description.type_ {
+                RTCSdpType::Offer => SdpType::Offer,
+                RTCSdpType::Pranswer => SdpType::Pranswer,
+                RTCSdpType::Answer => SdpType::Answer,
+                RTCSdpType::Rollback => SdpType::Rollback,
+            },
+        };
         if !remote {
-            let _ = self.process_local_description(
-                cx,
-                &description,
-                failure_callback,
-                success_callback,
-            );
+            let _ = self.controller
+                .safe_borrow_mut(cx)
+                .as_ref()
+                .expect("RTCPeerConnection should have a WebRtcController")
+                .set_local_description(
+                    description,
+                    success_callback,
+                );
         } else {
-            let _ = self.process_remote_description(
-                cx,
-                &description,
-                failure_callback,
-                success_callback,
-            );
+            let _ = self.controller
+                .safe_borrow_mut(cx)
+                .as_ref()
+                .expect("RTCPeerConnection should have a WebRtcController")
+                .set_remote_description(
+                    description,
+                    failure_callback,
+                    success_callback,
+                );
         }
 
         // Step 5. Return p.
@@ -963,154 +998,154 @@ impl RTCPeerConnection {
             }));
     }
 
-    /// <https://www.rfc-editor.org/info/rfc9429/#section-5.5>
-    /// FIXME: Returned type.
-    fn process_local_description(
-        &self,
-        cx: &mut CurrentRealm,
-        session_description: &RTCSessionDescriptionInit,
-        _failure_callback: Box<dyn FnOnce() + Send + 'static>,
-        success_callback: Box<dyn FnOnce() + Send + 'static>,
-    ) -> Result<(), ()> {
-        // If the description is of type "rollback", follow the processing defined in Section
-        // 5.7 and skip the processing described in the rest of this section.
-        if session_description.type_ == RTCSdpType::Rollback {
-            // TODO: <https://www.rfc-editor.org/info/rfc9429/#section-5.7>
-            return Ok(());
-        }
-
-        // Otherwise, the type of the SessionDescription is checked against the current state of
-        // the PeerConnection:
-        //
-        //     If the type is "offer", the PeerConnection state MUST be either "stable" or
-        //     "have-local-offer".
-        //
-        //     If the type is "pranswer" or "answer", the PeerConnection state MUST be either
-        //     "have-remote-offer" or "have-local-pranswer".
-        //
-        // If the type is not correct for the current state, processing MUST stop and an error
-        // MUST be returned.
-        if session_description.type_ == RTCSdpType::Offer &&
-            !matches!(self.signaling_state.get(),
-                RTCSignalingState::Stable | RTCSignalingState::Have_local_offer
-            )
-        {
-            return Err(());
-        }
-        if matches!(session_description.type_, RTCSdpType::Pranswer | RTCSdpType::Answer) &&
-            !matches!(self.signaling_state.get(),
-                RTCSignalingState::Have_remote_offer | RTCSignalingState::Have_local_pranswer
-            )
-        {
-            return Err(());
-        }
-
-        // The SessionDescription is then checked to ensure that its contents are identical to
-        // those generated in the last call to createOffer/createAnswer, and thus have not been
-        // altered, as discussed in Section 5.4; otherwise, processing MUST stop and an error
-        // MUST be returned.
-        if session_description.type_ == RTCSdpType::Offer {
-            if *session_description.sdp != *self.last_created_offer.borrow() {
-                return Err(());
-            }
-        } else if matches!(session_description.type_, RTCSdpType::Answer | RTCSdpType::Pranswer) {
-            if *session_description.sdp != *self.last_created_answer.borrow() {
-                return Err(());
-            }
-        }
-
-        // Next, the SessionDescription is parsed into a data structure, as described in Section
-        // 5.8 below.
-        // Finally, the parsed SessionDescription is applied as described in Section 5.9 below.
-        let session_description = SessionDescription {
-            sdp: session_description.sdp.clone().into(),
-            type_: match session_description.type_ {
-                RTCSdpType::Offer => SdpType::Offer,
-                RTCSdpType::Pranswer => SdpType::Pranswer,
-                RTCSdpType::Answer => SdpType::Answer,
-                RTCSdpType::Rollback => SdpType::Rollback,
-            },
-        };
-        // FIXME: Provide failure_callback to set_local_description
-        let _ = self.controller
-            .safe_borrow_mut(cx)
-            .as_ref()
-            .expect("RTCPeerConnection should have a WebRtcController")
-            .set_local_description(
-                session_description,
-                success_callback,
-            );
-
-        Ok(())
-    }
-
-    /// <https://www.rfc-editor.org/info/rfc9429/#section-5.6>
-    /// FIXME: Returned type.
-    fn process_remote_description(
-        &self,
-        cx: &mut CurrentRealm,
-        session_description: &RTCSessionDescriptionInit,
-        _failure_callback: Box<dyn FnOnce() + Send + 'static>,
-        success_callback: Box<dyn FnOnce() + Send + 'static>,
-    ) -> Result<(), ()> {
-        // If the description is of type "rollback", follow the processing defined in Section 5.7
-        // and skip the processing described in the rest of this section.
-        if session_description.type_ == RTCSdpType::Rollback {
-            // TODO: <https://www.rfc-editor.org/info/rfc9429/#section-5.7>
-            return Ok(());
-        }
-
-        // Otherwise, the type of the SessionDescription is checked against the current state of the
-        // PeerConnection:
-        //
-        //     If the type is "offer", the PeerConnection state MUST be either "stable" or
-        //     "have-remote-offer".
-        //
-        //     If the type is "pranswer" or "answer", the PeerConnection state MUST be either
-        //     "have-local-offer" or "have-remote-pranswer".
-        //
-        // If the type is not correct for the current state, processing MUST stop and an error MUST
-        // be returned.
-        if session_description.type_ == RTCSdpType::Offer &&
-            !matches!(self.signaling_state.get(),
-                RTCSignalingState::Stable | RTCSignalingState::Have_remote_offer
-            )
-        {
-            return Err(());
-        }
-        if matches!(session_description.type_, RTCSdpType::Pranswer | RTCSdpType::Answer) &&
-            !matches!(self.signaling_state.get(),
-                RTCSignalingState::Have_local_offer | RTCSignalingState::Have_remote_pranswer
-            )
-        {
-            return Err(());
-        }
-
-        // Next, the SessionDescription is parsed into a data structure, as described in Section 5.8
-        // below. If parsing fails for any reason, processing MUST stop and an error MUST be
-        // returned.
-        // Finally, the parsed SessionDescription is applied as described in Section 5.10 below.
-        let session_description = SessionDescription {
-            sdp: session_description.sdp.clone().into(),
-            type_: match session_description.type_ {
-                RTCSdpType::Offer => SdpType::Offer,
-                RTCSdpType::Pranswer => SdpType::Pranswer,
-                RTCSdpType::Answer => SdpType::Answer,
-                RTCSdpType::Rollback => SdpType::Rollback,
-            },
-        };
-        // FIXME: Provide failure_callback to set_local_description
-        let _ = self.controller
-            .safe_borrow_mut(cx)
-            .as_ref()
-            .expect("RTCPeerConnection should have a WebRtcController")
-            .set_remote_description(
-                session_description,
-                success_callback,
-            );
-
-        Ok(())
-    }
+    // /// <https://www.rfc-editor.org/info/rfc9429/#section-5.5>
+    // /// FIXME: Returned type.
+    // fn process_local_description(
+    //     &self,
+    //     cx: &mut CurrentRealm,
+    //     session_description: &RTCSessionDescriptionInit,
+    //     _failure_callback: Box<dyn FnOnce() + Send + 'static>,
+    //     success_callback: Box<dyn FnOnce() + Send + 'static>,
+    // ) -> Result<(), ()> {
+    //     // If the description is of type "rollback", follow the processing defined in Section
+    //     // 5.7 and skip the processing described in the rest of this section.
+    //     if session_description.type_ == RTCSdpType::Rollback {
+    //         // TODO: <https://www.rfc-editor.org/info/rfc9429/#section-5.7>
+    //         return Ok(());
+    //     }
+    //
+    //     // Otherwise, the type of the SessionDescription is checked against the current state of
+    //     // the PeerConnection:
+    //     //
+    //     //     If the type is "offer", the PeerConnection state MUST be either "stable" or
+    //     //     "have-local-offer".
+    //     //
+    //     //     If the type is "pranswer" or "answer", the PeerConnection state MUST be either
+    //     //     "have-remote-offer" or "have-local-pranswer".
+    //     //
+    //     // If the type is not correct for the current state, processing MUST stop and an error
+    //     // MUST be returned.
+    //     if session_description.type_ == RTCSdpType::Offer &&
+    //         !matches!(self.signaling_state.get(),
+    //             RTCSignalingState::Stable | RTCSignalingState::Have_local_offer
+    //         )
+    //     {
+    //         return Err(());
+    //     }
+    //     if matches!(session_description.type_, RTCSdpType::Pranswer | RTCSdpType::Answer) &&
+    //         !matches!(self.signaling_state.get(),
+    //             RTCSignalingState::Have_remote_offer | RTCSignalingState::Have_local_pranswer
+    //         )
+    //     {
+    //         return Err(());
+    //     }
+    //
+    //     // The SessionDescription is then checked to ensure that its contents are identical to
+    //     // those generated in the last call to createOffer/createAnswer, and thus have not been
+    //     // altered, as discussed in Section 5.4; otherwise, processing MUST stop and an error
+    //     // MUST be returned.
+    //     if session_description.type_ == RTCSdpType::Offer {
+    //         if *session_description.sdp != *self.last_created_offer.borrow() {
+    //             return Err(());
+    //         }
+    //     } else if matches!(session_description.type_, RTCSdpType::Answer | RTCSdpType::Pranswer) {
+    //         if *session_description.sdp != *self.last_created_answer.borrow() {
+    //             return Err(());
+    //         }
+    //     }
+    //
+    //     // Next, the SessionDescription is parsed into a data structure, as described in Section
+    //     // 5.8 below.
+    //     // Finally, the parsed SessionDescription is applied as described in Section 5.9 below.
+    //     let session_description = SessionDescription {
+    //         sdp: session_description.sdp.clone().into(),
+    //         type_: match session_description.type_ {
+    //             RTCSdpType::Offer => SdpType::Offer,
+    //             RTCSdpType::Pranswer => SdpType::Pranswer,
+    //             RTCSdpType::Answer => SdpType::Answer,
+    //             RTCSdpType::Rollback => SdpType::Rollback,
+    //         },
+    //     };
+    //     // FIXME: Provide failure_callback to set_local_description
+    //     let _ = self.controller
+    //         .safe_borrow_mut(cx)
+    //         .as_ref()
+    //         .expect("RTCPeerConnection should have a WebRtcController")
+    //         .set_local_description(
+    //             session_description,
+    //             success_callback,
+    //         );
+    //
+    //     Ok(())
+    // }
+    //
+    // /// <https://www.rfc-editor.org/info/rfc9429/#section-5.6>
+    // /// FIXME: Returned type.
+    // fn process_remote_description(
+    //     &self,
+    //     cx: &mut CurrentRealm,
+    //     session_description: &RTCSessionDescriptionInit,
+    //     failure_callback: Box<dyn FnOnce() + Send + 'static>,
+    //     success_callback: Box<dyn FnOnce() + Send + 'static>,
+    // ) -> Result<(), ()> {
+    //     // If the description is of type "rollback", follow the processing defined in Section 5.7
+    //     // and skip the processing described in the rest of this section.
+    //     if session_description.type_ == RTCSdpType::Rollback {
+    //         // TODO: <https://www.rfc-editor.org/info/rfc9429/#section-5.7>
+    //         return Ok(());
+    //     }
+    //
+    //     // Otherwise, the type of the SessionDescription is checked against the current state of the
+    //     // PeerConnection:
+    //     //
+    //     //     If the type is "offer", the PeerConnection state MUST be either "stable" or
+    //     //     "have-remote-offer".
+    //     //
+    //     //     If the type is "pranswer" or "answer", the PeerConnection state MUST be either
+    //     //     "have-local-offer" or "have-remote-pranswer".
+    //     //
+    //     // If the type is not correct for the current state, processing MUST stop and an error MUST
+    //     // be returned.
+    //     if session_description.type_ == RTCSdpType::Offer &&
+    //         !matches!(self.signaling_state.get(),
+    //             RTCSignalingState::Stable | RTCSignalingState::Have_remote_offer
+    //         )
+    //     {
+    //         return Err(());
+    //     }
+    //     if matches!(session_description.type_, RTCSdpType::Pranswer | RTCSdpType::Answer) &&
+    //         !matches!(self.signaling_state.get(),
+    //             RTCSignalingState::Have_local_offer | RTCSignalingState::Have_remote_pranswer
+    //         )
+    //     {
+    //         return Err(());
+    //     }
+    //
+    //     // Next, the SessionDescription is parsed into a data structure, as described in Section 5.8
+    //     // below. If parsing fails for any reason, processing MUST stop and an error MUST be
+    //     // returned.
+    //     // Finally, the parsed SessionDescription is applied as described in Section 5.10 below.
+    //     let session_description = SessionDescription {
+    //         sdp: session_description.sdp.clone().into(),
+    //         type_: match session_description.type_ {
+    //             RTCSdpType::Offer => SdpType::Offer,
+    //             RTCSdpType::Pranswer => SdpType::Pranswer,
+    //             RTCSdpType::Answer => SdpType::Answer,
+    //             RTCSdpType::Rollback => SdpType::Rollback,
+    //         },
+    //     };
+    //     let _ = self.controller
+    //         .safe_borrow_mut(cx)
+    //         .as_ref()
+    //         .expect("RTCPeerConnection should have a WebRtcController")
+    //         .set_remote_description(
+    //             session_description,
+    //             failure_callback,
+    //             success_callback,
+    //         );
+    //
+    //     Ok(())
+    // }
 }
 
 impl RTCPeerConnectionMethods<crate::DomTypeHolder> for RTCPeerConnection {
@@ -1373,97 +1408,20 @@ impl RTCPeerConnectionMethods<crate::DomTypeHolder> for RTCPeerConnection {
         // Step 4. Return the result of chaining the following steps to connection's operations
         // chain:
         self.chain_operation(cx, Operation::SetLocalDescription(description.clone()))
-
-        // XXXManishearth validate the current state
-        // let p = Promise::new_in_realm(current_realm);
-        // let this = Trusted::new(self);
-        // let desc: SessionDescription = desc.convert();
-        // let trusted_promise = TrustedPromise::from(&p);
-        // let task_source = self
-        //     .global()
-        //     .task_manager()
-        //     .networking_task_source()
-        //     .to_sendable();
-        // self.controller
-        //     .borrow()
-        //     .as_ref()
-        //     .unwrap()
-        //     .set_local_description(
-        //         desc.clone(),
-        //         Box::new(move || {
-        //             task_source.queue(task!(local_description_set: move |current_realm| {
-        //                 // XXXManishearth spec actually asks for an intricate
-        //                 // dance between pending/current local/remote descriptions
-        //                 let this = this.root();
-        //                 let desc = desc.convert();
-        //                 let desc = RTCSessionDescription::new(
-        //                     current_realm,
-        //                     this.global().as_window(),
-        //                     None,
-        //                     &desc,
-        //                 );
-        //                 this.local_description.set(Some(&desc));
-        //                 trusted_promise.root(current_realm).resolve_native(current_realm, &())
-        //             }));
-        //         }),
-        //     );
-        //
-        // // FIXME: Remove this promise rejection when implementing the backend part of this method.
-        // p.reject_error(
-        //     current_realm,
-        //     Error::NotSupported(Some("Not supported this method".into())),
-        // );
-        //
-        // p
     }
 
-    /// <https://w3c.github.io/webrtc-pc/#dom-rtcpeerconnection-setremotedescription>
+    /// <https://w3c.github.io/webrtc-pc/#dom-peerconnection-setremotedescription>
     fn SetRemoteDescription(
         &self,
-        current_realm: &mut CurrentRealm,
-        desc: &RTCSessionDescriptionInit,
+        cx: &mut CurrentRealm,
+        description: &RTCSessionDescriptionInit,
     ) -> RootedPromise {
-        // XXXManishearth validate the current state
-        let p = Promise::new_in_realm(current_realm);
-        let this = Trusted::new(self);
-        let desc: SessionDescription = desc.convert();
-        let trusted_promise = TrustedPromise::from(&p);
-        let task_source = self
-            .global()
-            .task_manager()
-            .networking_task_source()
-            .to_sendable();
-        self.controller
-            .borrow()
-            .as_ref()
-            .unwrap()
-            .set_remote_description(
-                desc.clone(),
-                Box::new(move || {
-                    task_source.queue(task!(remote_description_set: move |current_realm| {
-                        // XXXManishearth spec actually asks for an intricate
-                        // dance between pending/current local/remote descriptions
-                        let this = this.root();
-                        let desc = desc.convert();
-                        let desc = RTCSessionDescription::new(
-                            current_realm,
-                            this.global().as_window(),
-                            None,
-                            &desc,
-                        );
-                        this.remote_description.set(Some(&desc));
-                        trusted_promise.root(current_realm).resolve_native(current_realm, &())
-                    }));
-                }),
-            );
+        // Step 1. Let description be the method's first argument.
+        // Step 2. Let connection be the RTCPeerConnection object on which the method was invoked.
 
-        // FIXME: Remove this promise rejection when implementing the backend part of this method.
-        p.reject_error(
-            current_realm,
-            Error::NotSupported(Some("Not supported this method".into())),
-        );
-
-        p
+        // Step 3. Return the result of chaining the following steps to connection's operations
+        // chain:
+        self.chain_operation(cx, Operation::SetRemoteDescription(description.clone()))
     }
 
     /// <https://w3c.github.io/webrtc-pc/#legacy-interface-extensions>
@@ -1623,6 +1581,9 @@ enum Operation {
     /// Step 3, and sub-steps of Step 4 of
     /// <https://w3c.github.io/webrtc-pc/#dom-peerconnection-setlocaldescription>
     SetLocalDescription(RTCLocalSessionDescriptionInit),
+    /// Step 3 of
+    /// <https://w3c.github.io/webrtc-pc/#dom-peerconnection-setremotedescription>
+    SetRemoteDescription(RTCSessionDescriptionInit),
 }
 
 #[derive(Clone, JSTraceable, MallocSizeOf)]
@@ -1769,11 +1730,63 @@ impl RootedOperation {
                 // {type, sdp}.
                 self.connection.set_local_session_description(
                     cx,
-                    &self.promise_handler,
-                    RTCSessionDescriptionInit {
+                    &RTCSessionDescriptionInit {
                         type_,
                         sdp,
                     },
+                    None,
+                    Some(&self.promise_handler),
+                )
+            },
+            // Step 3 of <https://w3c.github.io/webrtc-pc/#dom-peerconnection-setremotedescription>
+            Operation::SetRemoteDescription(description) => {
+                // Step 3.1 If description.type is "offer" and is invalid for the current
+                // connection.[[SignalingState]] as described in [RFC9429] (section 5.5. and section
+                // 5.6.), then run the following sub steps:
+                if description.type_ == RTCSdpType::Offer &&
+                    !matches!(self.connection.signaling_state.get(),
+                        RTCSignalingState::Stable | RTCSignalingState::Have_remote_offer)
+                {
+                    // Step 3.1.1. Let p be the result of setting the local session description
+                    // indicated by {type: "rollback"}.
+                    let promise = self.connection.set_local_session_description(
+                        cx,
+                        &RTCSessionDescriptionInit {
+                            type_: RTCSdpType::Rollback,
+                            sdp: DOMString::new(),
+                        },
+                        None,
+                        None,
+                    );
+
+                    // Step 3.1.2. Return the result of reacting to p with a fulfillment step that
+                    // sets the remote session description description, and abort these steps.
+                    let returned_promise = Promise::new_in_realm(cx);
+                    rooted!(&in(cx) let mut returned_promise_fulfillment_handler =
+                        Some(SetRemoteDescrptionPromiseHandler {
+                            connection: Dom::from_ref(&self.connection),
+                            description: description.clone(),
+                            returned_promise: returned_promise.to_traced(),
+                            promise_handler: Dom::from_ref(&self.promise_handler),
+                        })
+                    );
+                    let returned_promise_handler = PromiseNativeHandler::new(
+                        cx,
+                        &self.connection.global(),
+                        returned_promise_fulfillment_handler.take().map(|handler| Box::new(handler) as Box<_>),
+                        None,
+                    );
+                    promise.append_native_handler(cx, &returned_promise_handler);
+                    return returned_promise;
+                }
+
+                // Step 3.2. Return the result of setting the remote session description
+                // description.
+                self.connection.set_remote_session_description(
+                    cx,
+                    description,
+                    None,
+                    Some(&self.promise_handler),
                 )
             },
         }
@@ -1866,5 +1879,30 @@ impl Callback for ChainedPromiseHandler {
 
         // TODO:
         // Step 7.4.6. Update the negotiation-needed flag for connection.
+    }
+}
+
+#[derive(JSTraceable, MallocSizeOf)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+struct SetRemoteDescrptionPromiseHandler {
+    connection: Dom<RTCPeerConnection>,
+    description: RTCSessionDescriptionInit,
+    returned_promise: TracedPromise,
+    promise_handler: Dom<PromiseNativeHandler>,
+}
+
+impl js::gc::Rootable for SetRemoteDescrptionPromiseHandler {}
+
+impl Callback for SetRemoteDescrptionPromiseHandler {
+    // The fulfillment step in Step 3.1.2 of
+    // <https://w3c.github.io/webrtc-pc/#dom-peerconnection-setremotedescription>
+    fn callback(&self, cx: &mut CurrentRealm, _v: HandleValue) {
+        // Set the remote session description description
+        self.connection.set_remote_session_description(
+            cx,
+            &self.description,
+            Some(&self.returned_promise),
+            Some(&self.promise_handler),
+        );
     }
 }

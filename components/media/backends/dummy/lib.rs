@@ -329,6 +329,7 @@ impl WebRtcControllerBackend for DummyWebRtcController {
         &mut self,
         _: SessionDescription,
         _: Box<dyn FnOnce() + Send + 'static>,
+        _: Box<dyn FnOnce() + Send + 'static>,
     ) -> WebRtcResult {
         Ok(())
     }
