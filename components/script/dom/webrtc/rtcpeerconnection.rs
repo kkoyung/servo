@@ -493,6 +493,7 @@ impl RTCPeerConnection {
                 .expect("RTCPeerConnection should have a WebRtcController")
                 .set_local_description(
                     description,
+                    failure_callback,
                     success_callback,
                 );
         } else {

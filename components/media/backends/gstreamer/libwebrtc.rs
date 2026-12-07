@@ -61,7 +61,8 @@ impl WebRtcControllerBackend for LibwebrtcWebRtcController {
     fn set_local_description(
         &mut self,
         description: ServoSessionDescription,
-        callback: Box<dyn FnOnce() + Send + 'static>,
+        failure_callback: Box<dyn FnOnce() + Send + 'static>,
+        success_callback: Box<dyn FnOnce() + Send + 'static>,
     ) -> WebRtcResult {
         let sdp = &description.sdp;
         let type_ =  match description.type_ {
@@ -70,12 +71,16 @@ impl WebRtcControllerBackend for LibwebrtcWebRtcController {
             ServoSdpType::Answer => LibSdpType::Answer,
             ServoSdpType::Rollback => LibSdpType::Rollback,
         };
-        let session_description = LibSessionDescription::parse(sdp, type_)
-            .map_err(|error| WebRtcError::from(error))?;
-        block_on(self.peer_connection.set_local_description(session_description))
-            .map_err(|error| WebRtcError::from(error))?;
-
-        callback();
+        let result = LibSessionDescription::parse(sdp, type_)
+            .map_err(|error| WebRtcError::from(error))
+            .and_then(|session_description| {
+                block_on(self.peer_connection.set_local_description(session_description))
+                .map_err(|error| WebRtcError::from(error))
+            });
+        match &result {
+            Ok(_) => success_callback(),
+            Err(_) => failure_callback(),
+        }
 
         Ok(())
     }

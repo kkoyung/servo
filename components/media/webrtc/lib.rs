@@ -46,8 +46,9 @@ pub trait WebRtcControllerBackend: Send {
     ) -> WebRtcResult;
     fn set_local_description(
         &mut self,
-        _: SessionDescription,
-        cb: Box<dyn FnOnce() + Send + 'static>,
+        description: SessionDescription,
+        failure_callback: Box<dyn FnOnce() + Send + 'static>,
+        success_callback: Box<dyn FnOnce() + Send + 'static>,
     ) -> WebRtcResult;
     fn add_ice_candidate(&mut self, candidate: IceCandidate) -> WebRtcResult;
     fn create_offer(

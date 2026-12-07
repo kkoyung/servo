@@ -110,6 +110,7 @@ impl WebRtcControllerBackend for GStreamerWebRtcController {
     fn set_local_description(
         &mut self,
         desc: SessionDescription,
+        _: Box<dyn FnOnce() + Send + 'static>,
         cb: Box<dyn FnOnce() + Send + 'static>,
     ) -> WebRtcResult {
         self.set_description(desc, DescriptionType::Local, cb)

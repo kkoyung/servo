@@ -57,12 +57,13 @@ impl WebRtcController {
     }
     pub fn set_local_description(
         &self,
-        desc: SessionDescription,
-        cb: Box<dyn FnOnce() + Send + 'static>,
+        description: SessionDescription,
+        failure_callback: Box<dyn FnOnce() + Send + 'static>,
+        success_callback: Box<dyn FnOnce() + Send + 'static>,
     ) {
         let _ = self
             .sender
-            .send(RtcThreadEvent::SetLocalDescription(desc, cb));
+            .send(RtcThreadEvent::SetLocalDescription(description, failure_callback, success_callback));
     }
     pub fn add_ice_candidate(&self, candidate: IceCandidate) {
         let _ = self.sender.send(RtcThreadEvent::AddIceCandidate(candidate));
@@ -115,7 +116,11 @@ pub enum RtcThreadEvent {
         Box<dyn FnOnce() + Send + 'static>,
         Box<dyn FnOnce() + Send + 'static>,
     ),
-    SetLocalDescription(SessionDescription, Box<dyn FnOnce() + Send + 'static>),
+    SetLocalDescription(
+        SessionDescription,
+        Box<dyn FnOnce() + Send + 'static>,
+        Box<dyn FnOnce() + Send + 'static>,
+    ),
     AddIceCandidate(IceCandidate),
     CreateOffer(Box<dyn FnOnce(SessionDescription) + Send + 'static>),
     CreateAnswer(Box<dyn FnOnce(SessionDescription) + Send + 'static>),
@@ -157,7 +162,9 @@ pub fn handle_rtc_event(
         RtcThreadEvent::SetRemoteDescription(description, failure_callback, success_callback) => {
             controller.set_remote_description(description, failure_callback, success_callback)
         },
-        RtcThreadEvent::SetLocalDescription(desc, cb) => controller.set_local_description(desc, cb),
+        RtcThreadEvent::SetLocalDescription(description, failure_callback, success_callback) => {
+            controller.set_local_description(description, failure_callback, success_callback)
+        },
         RtcThreadEvent::AddIceCandidate(candidate) => controller.add_ice_candidate(candidate),
         RtcThreadEvent::CreateOffer(cb) => controller.create_offer(cb),
         RtcThreadEvent::CreateAnswer(cb) => controller.create_answer(cb),
