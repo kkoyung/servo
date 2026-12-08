@@ -4,7 +4,7 @@
 
 use futures::executor::block_on;
 use libwebrtc::peer_connection_factory::PeerConnectionFactory;
-use libwebrtc::peer_connection::{OfferOptions, PeerConnection};
+use libwebrtc::peer_connection::{AnswerOptions, OfferOptions, PeerConnection};
 use libwebrtc::session_description::SdpType as LibSdpType;
 use libwebrtc::session_description::SessionDescription as LibSessionDescription;
 use servo_media_streams::registry::MediaStreamId;
@@ -93,14 +93,8 @@ impl WebRtcControllerBackend for LibwebrtcWebRtcController {
         &mut self,
         callback: Box<dyn FnOnce(ServoSessionDescription) + Send + 'static>,
     ) -> WebRtcResult {
-        // FIXME: Do we need to restart ICE?
         let session_description = block_on(
-            self.peer_connection.create_offer(OfferOptions {
-                ice_restart: false,
-                offer_to_receive_audio: None,
-                offer_to_receive_video: None,
-
-            })
+            self.peer_connection.create_offer(OfferOptions::default())
         ).map_err(|error| WebRtcError::from(error))?;
 
         callback(ServoSessionDescription {
@@ -118,8 +112,22 @@ impl WebRtcControllerBackend for LibwebrtcWebRtcController {
 
     fn create_answer(
         &mut self,
-        _: Box<dyn FnOnce(ServoSessionDescription) + Send + 'static>,
+        callback: Box<dyn FnOnce(ServoSessionDescription) + Send + 'static>,
     ) -> WebRtcResult {
+        let session_description = block_on(
+            self.peer_connection.create_answer(AnswerOptions::default())
+        ).map_err(|error| WebRtcError::from(error))?;
+
+        callback(ServoSessionDescription {
+            type_: match session_description.sdp_type() {
+                LibSdpType::Offer => ServoSdpType::Offer,
+                LibSdpType::PrAnswer => ServoSdpType::Pranswer,
+                LibSdpType::Answer => ServoSdpType::Answer,
+                LibSdpType::Rollback => ServoSdpType::Rollback,
+            },
+            sdp: session_description.to_string(),
+        });
+
         Ok(())
     }
 
