@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use libwebrtc::peer_connection_factory::PeerConnectionFactory;
 use servo_media_streams::registry::MediaStreamId;
 use servo_media_webrtc::datachannel::{DataChannelId, DataChannelInit, DataChannelMessage};
 use servo_media_webrtc::thread::InternalEvent;
@@ -89,6 +90,7 @@ pub fn construct(
     signaller: Box<dyn WebRtcSignaller>,
     controller: WebRtcController,
 ) -> Result<GenericWebRtcController, WebRtcError> {
+    let _ = PeerConnectionFactory::default();
     Ok(GenericWebRtcController {
         signaller,
         controller,
