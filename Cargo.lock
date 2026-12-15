@@ -12435,8 +12435,7 @@ dependencies = [
 [[package]]
 name = "webrtc-sys"
 version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "18083241b90ba273fb00d16629897f0dffb5614b5cc7e0a2f9efe4e628d4799b"
+source = "git+https://github.com/kkoyung/rust-sdks?branch=static-crt#d07dc6e65fe5b24406d0b94218fc7dc03369d24a"
 dependencies = [
  "cc",
  "cxx",
@@ -12450,8 +12449,7 @@ dependencies = [
 [[package]]
 name = "webrtc-sys-build"
 version = "0.3.22"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f7b1ca1aca42ba883ca4f6afadf6ce77f9692b25ac72510e5ead654ef2a0ebb"
+source = "git+https://github.com/kkoyung/rust-sdks?branch=static-crt#d07dc6e65fe5b24406d0b94218fc7dc03369d24a"
 dependencies = [
  "anyhow",
  "fs2",

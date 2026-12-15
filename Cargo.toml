@@ -508,3 +508,4 @@ codegen-units = 1
 #
 # [patch."https://github.com/servo/<repository>"]
 # <crate> = { path = "/path/to/local/checkout" }
+webrtc-sys = { git = "https://github.com/kkoyung/rust-sdks", branch = "static-crt" }
