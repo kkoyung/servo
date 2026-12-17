@@ -83,7 +83,7 @@ pub(crate) struct RTCPeerConnection {
     // document_origin
     configuration: DomRefCell<Option<RTCConfiguration>>,
     is_closed: Cell<bool>,
-    // negotiation_needed
+    negotiation_needed: Cell<bool>,
     // sctp_transport
     // last_stable_state_sctp_transport
     // data_channels
@@ -202,6 +202,7 @@ impl RTCPeerConnection {
 
             configuration: Default::default(),
             is_closed: Cell::new(false),
+            negotiation_needed: Cell::new(false),
             operations: Default::default(),
             update_negotiation_needed_flag_on_empty_chain: Cell::new(false),
             last_created_offer: Default::default(),
@@ -1263,6 +1264,80 @@ impl RTCPeerConnection {
     //
     //     Ok(())
     // }
+
+    /// <https://w3c.github.io/webrtc-pc/#dfn-update-the-negotiation-needed-flag>
+    fn udpate_negotiation_needed_flag(&self) {
+        // Step 1. If the length of connection.[[Operations]] is not 0, then set
+        // connection.[[UpdateNegotiationNeededFlagOnEmptyChain]] to true, and abort these steps.
+        if !self.operations.borrow().is_empty() {
+            self.update_negotiation_needed_flag_on_empty_chain.set(true);
+            return;
+        }
+
+        // Step 2. Queue a task to run the following steps:
+        let trusted_connection = Trusted::new(self);
+        self.global()
+            .task_manager()
+            .networking_task_source()
+            .queue(task!(create_answer_final: move |cx| {
+                let connection = trusted_connection.root();
+
+                // Step 2.1. If connection.[[IsClosed]] is true, abort these steps.
+                if connection.is_closed.get() {
+                    return;
+                }
+
+                // Step 2.2. If the length of connection.[[Operations]] is not 0, then set
+                // connection.[[UpdateNegotiationNeededFlagOnEmptyChain]] to true, and abort these
+                // steps.
+                if !connection.operations.borrow().is_empty() {
+                    connection.update_negotiation_needed_flag_on_empty_chain.set(true);
+                    return;
+                }
+
+                // Step 2.3. If connection.[[SignalingState]] is not "stable", abort these steps.
+                if connection.signaling_state.get() != RTCSignalingState::Stable {
+                    return;
+                }
+
+                // Step 2.4. If the result of checking if negotiation is needed is false, clear the
+                // negotiation-needed flag by setting connection.[[NegotiationNeeded]] to false, and
+                // abort these steps.
+                if !connection.check_if_negotiation_is_needed() {
+                    connection.negotiation_needed.set(false);
+                    return;
+                }
+
+                // Step 2.5. If connection.[[NegotiationNeeded]] is already true, abort these steps.
+                if connection.negotiation_needed.get() {
+                    return;
+                }
+
+                // Step 2.6. Set connection.[[NegotiationNeeded]] to true.
+                connection.negotiation_needed.set(true);
+
+                // Step 2.7. Fire an event named negotiationneeded at connection. 
+                connection.upcast::<EventTarget>().fire_event(cx, atom!("negotiationneeded"));
+            }));
+    }
+
+    /// <https://w3c.github.io/webrtc-pc/#dfn-check-if-negotiation-is-needed>
+    fn check_if_negotiation_is_needed(&self) -> bool {
+        // TODO:
+        // Step 1. If any implementation-specific negotiation is required, as described at the start
+        // of this section, return true.
+        // Step 2. If connection.[[LocalIceCredentialsToReplace]] is not empty, return true.
+        // Step 3. Let description be connection.[[CurrentLocalDescription]].
+        // Step 4. If connection has created any RTCDataChannels, and no m= section in description
+        // has been negotiated yet for data, return true.
+        // Step 5. For each transceiver in connection's set of transceivers, perform the following
+        // checks:
+        // Sub-steps of Step 5.
+
+        // Step 6. If all the preceding checks were performed and true was not returned, nothing
+        // remains to be negotiated; return false.
+        false
+    }
 }
 
 impl RTCPeerConnectionMethods<crate::DomTypeHolder> for RTCPeerConnection {
@@ -2014,8 +2089,8 @@ impl Callback for ChainedPromiseHandler {
         // Step 7.4.5. Set connection.[[UpdateNegotiationNeededFlagOnEmptyChain]] to false.
         self.connection.update_negotiation_needed_flag_on_empty_chain.set(false);
 
-        // TODO:
         // Step 7.4.6. Update the negotiation-needed flag for connection.
+        self.connection.udpate_negotiation_needed_flag();
     }
 }
 
