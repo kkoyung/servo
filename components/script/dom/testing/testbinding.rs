@@ -597,6 +597,7 @@ impl TestBindingMethods<crate::DomTypeHolder> for TestBinding {
                 nullableBytestringValue: None,
                 nullableByteValue: None,
                 nullableDoubleValue: None,
+                nullableEnumValue: None,
                 nullableFloatValue: None,
                 nullableLongLongValue: None,
                 nullableLongValue: None,
