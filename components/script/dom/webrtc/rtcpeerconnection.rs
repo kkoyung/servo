@@ -12,6 +12,8 @@ use js::context::{JSContext, NoGC};
 use js::realm::CurrentRealm;
 use js::rust::{HandleObject, HandleValue};
 use malloc_size_of_derive::MallocSizeOf;
+use precis_profiles::OpaqueString;
+use precis_profiles::precis_core::profile::PrecisFastInvocation;
 use rustc_hash::FxHashMap;
 use script_bindings::cell::DomRefCell;
 use script_bindings::domstring::TracedDOMString;
@@ -1692,6 +1694,32 @@ impl RTCPeerConnectionMethods<crate::DomTypeHolder> for RTCPeerConnection {
     /// <https://www.w3.org/TR/webrtc/#dom-rtcpeerconnection-signalingstate>
     fn SignalingState(&self) -> RTCSignalingState {
         self.signaling_state.get()
+    }
+
+    /// <https://w3c.github.io/webrtc-pc/#dom-rtcpeerconnection-getconfiguration>
+    fn GetConfiguration(&self) -> RTCConfiguration {
+        // When this method is called, the user agent MUST return the RTCConfiguration object stored
+        // in the [[Configuration]] internal slot.
+        self.configuration
+            .borrow()
+            .as_ref()
+            .expect("Constructor guarantees the [[Configuration]] internal slot has a RTCConfiguration")
+            .clone()
+    }
+
+    /// <https://w3c.github.io/webrtc-pc/#dom-rtcpeerconnection-setconfiguration>
+    fn SetConfiguration(&self, cx: &mut JSContext, configuration: &RTCConfiguration) -> ErrorResult {
+        // Step 1. Let connection be the RTCPeerConnection on which the method was invoked.
+
+        // Step 2. If connection.[[IsClosed]] is true, throw an InvalidStateError.
+        if self.is_closed.get() {
+            return Err(Error::InvalidState(Some("Connection is closed".into())));
+        }
+
+        // Step 3. Set the configuration specified by configuration.
+        self.set_configuration(cx, configuration)?;
+
+        Ok(())
     }
 
     /// <https://www.w3.org/TR/webrtc/#dom-rtcpeerconnection-close>
