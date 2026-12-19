@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::slice;
 
 use dom_struct::dom_struct;
 use js::context::{JSContext, NoGC};
@@ -23,6 +24,7 @@ use servo_media::webrtc::{
     IceConnectionState, SdpType, SessionDescription, SignalingState, WebRtcController,
     WebRtcSignaller,
 };
+use servo_url::ServoUrl;
 
 use crate::conversions::Convert;
 use crate::dom::bindings::codegen::Bindings::RTCDataChannelBinding::RTCDataChannelInit;
@@ -517,6 +519,7 @@ impl RTCPeerConnection {
     /// <https://w3c.github.io/webrtc-pc/#set-the-configuration>
     fn set_configuration(&self, cx: &mut JSContext, configuration: &RTCConfiguration) -> ErrorResult {
         // Step 1. Let connection be the target RTCPeerConnection object.
+        let mut configuration = configuration.clone();
 
         // Step 2. Let oldConfig be connection.[[Configuration]].
         // Step 3. If oldConfig is not null, run the following steps, and if any of them fail, throw
@@ -560,17 +563,51 @@ impl RTCPeerConnection {
             }
         }
 
-        // TODO:
         // Step 4. Let iceServers be configuration.iceServers.
-        //
+        let ice_servers = &mut configuration.iceServers;
+
+        // TODO:
         // Step 5. Truncate iceServers to the maximum number of supported elements.
-        //
+
         // Step 6. For each server in iceServers, run the following steps:
-        // Step 6.1. Let urls be server.urls.
-        // Step 6.2. If urls is a string, set urls to a list consisting of just that string.
-        // Step 6.3. If urls is empty, throw a "SyntaxError" DOMException.
-        // Step 6.4. For each url in urls, run the validate an ICE server URL algorithm on url.
-        //
+        for server in ice_servers {
+            // Step 6.1. Let urls be server.urls.
+            let urls = &mut server.urls;
+
+            // Step 6.2. If urls is a string, set urls to a list consisting of just that string.
+            if let StringOrStringSequence::String(url) = urls {
+                *urls = StringOrStringSequence::StringSequence(vec![std::mem::take(url)]);
+            }
+
+            // Step 6.3. If urls is empty, throw a "SyntaxError" DOMException.
+            if let StringOrStringSequence::StringSequence(urls) = urls && urls.is_empty() {
+                return Err(Error::Syntax(Some(
+                    "An ICE server has empty url list".into(),
+                )));
+            }
+
+            // Step 6.4. For each url in urls, run the validate an ICE server URL algorithm on url.
+            let StringOrStringSequence::StringSequence(urls) = urls else {
+                unreachable!("Guaranteed by Step 6.2");
+            };
+            for url in urls {
+                validate_ice_server_url(
+                    &url.str(),
+                    server
+                        .username
+                        .as_ref()
+                        .map(|username| username.str())
+                        .as_deref(),
+                    server
+                        .credential
+                        .as_ref()
+                        .map(|username| username.str())
+                        .as_deref(),
+                )?;
+            }
+        }
+
+        // TODO:
         // Step 7. Set the ICE Agent's ICE transports setting to the value of
         // configuration.iceTransportPolicy. As defined in [RFC9429] (section 4.1.18.), if the new
         // ICE transports setting changes the existing setting, no action will be taken until the
@@ -591,8 +628,7 @@ impl RTCPeerConnection {
         // will be discarded, and new candidates will be gathered from the new servers.
 
         // Step 10. Store configuration in the [[Configuration]] internal slot.
-        let mut connection_configuration = self.configuration.safe_borrow_mut(cx.no_gc());
-        *connection_configuration = Some(configuration.clone());
+        *self.configuration.safe_borrow_mut(cx.no_gc()) = Some(configuration);
 
         Ok(())
     }
@@ -2117,4 +2153,118 @@ impl Callback for SetRemoteDescrptionPromiseHandler {
             Some(&self.promise_handler),
         );
     }
+}
+
+/// <https://w3c.github.io/webrtc-pc/#dfn-validate-an-ice-server-url>
+fn validate_ice_server_url(
+    url: &str,
+    username: Option<&str>,
+    credential: Option<&str>,
+) -> ErrorResult {
+    // Step 1. Let parsedURL be the result of parsing url.
+    // Step 2. If any of the following conditions apply, then throw a "SyntaxError" DOMException:
+    //     * parsedURL is failure
+    //     * parsedURL's scheme is neither "stun", "stuns", "turn", nor "turns"
+    //     * parsedURL does not have an opaque path
+    //     * parsedURL's opaque path contains one or more "/" or "@"
+    //     * parsedURL's fragment is non-null
+    //     * parsedURL's scheme is "stun" or "stuns", and parsedURL's query is non-null
+    let parsed_url = ServoUrl::parse(url)
+        .map_err(|_| Error::Syntax(Some("Failed to parse ICE server URL".into())))?;
+    if !matches!(parsed_url.scheme(), "stun" | "stuns" | "turn" | "turns") {
+        return Err(Error::Syntax(Some(
+            r#"The ICE server URL's scheme is neither "stun", "stuns", "turn", nor "turns""#.into(),
+        )));
+    }
+    if !parsed_url.cannot_be_a_base() {
+        return Err(Error::Syntax(Some(
+            "The ICE server URL's scheme does not have an opaque path".into(),
+        )));
+    }
+    if parsed_url.path().contains(['/', '@']) {
+        return Err(Error::Syntax(Some(
+            r#"The ICE server URL's opaque path contains one or more "/" or "@""#.into(),
+        )));
+    }
+    if parsed_url.fragment().is_some() {
+        return Err(Error::Syntax(Some(
+            "The ICE server URL's fragment is non-null".into(),
+        )));
+    }
+    if matches!(parsed_url.scheme(), "stun" | "stuns") && parsed_url.query().is_some() {
+        return Err(Error::Syntax(Some(
+            r#"The ICE server URL's scheme is "stun" or "stuns", and query is non-null"#.into(),
+        )));
+    }
+
+    // Step 3. If parsedURL's scheme is not implemented by the user agent, then throw a
+    // NotSupportedError.
+    //
+    // NOTE: Support all of "stun", "stuns", "tunr" and "turns".
+
+    // Step 4. Let hostAndPortURL be result of parsing the concatenation of "https://" and
+    // parsedURL's path.
+    // Step 5. If hostAndPortURL is failure, then throw a "SyntaxError" DOMException.
+    let host_and_port_url = ServoUrl::parse(&format!("https://{}", parsed_url.path()))
+        .map_err(|_| Error::Syntax(Some("Failed to parse the hostAndPortURL".into())))?;
+
+    // If hostAndPortURL's path, username, or password is non-null, then throw a "SyntaxError"
+    // DOMException.
+    //
+    // NOTE: For HTTPS URLs, ServoUrl::path returns "/" when the path is empty or "/", which are
+    // considered as null paths. So, we should
+    // use
+    //     host_and_port_url.path() != "/"
+    // instead of
+    //     host_and_port_url.path() != ""
+    // to detect non-null paths.
+    //
+    // However, for HTTPS URLs, ServoUrl::path also returns "/" when the path is "\\" (a single
+    // backslash), which is consider as a non-null path. So, we should add an extra condition
+    //     parsed_url.path().contains('\\'))
+    // to rule out this case.
+    //
+    // See: https://searchfox.org/firefox-main/rev/cd555a874a30a49ae70d549ccda5f7b3766184b0/dom/media/webrtc/common/IceServerParser.cpp#133-150
+    if host_and_port_url.path() != "/" ||
+        parsed_url.path().contains('\\') ||
+        !host_and_port_url.username().is_empty() ||
+        host_and_port_url.password().is_some()
+    {
+        return Err(Error::Syntax(Some(
+            "The hostAndPortURL's path, username, or password is non-null".into(),
+        )));
+    }
+
+    // Step 6. If parsedURL's query is non-null and if parsedURL's query is different from either
+    // "transport=udp" or "transport=tcp", throw a "SyntaxError" DOMException.
+    if parsed_url
+        .query()
+        .is_some_and(|query| !matches!(query, "transport=udp" | "transport=tcp"))
+    {
+        return Err(Error::Syntax(Some(
+            concat!(
+                "The ICE server URL's query is non-null and different from either ",
+                r#""transport=udp" or "transport=tcp\""#
+            )
+            .into(),
+        )));
+    }
+
+    // Step 7. If parsedURL's' scheme is "turn" or "turns", and either of server.username or
+    // server.credential are missing or their UTF-8 representations fail to conform to [RFC8489]
+    // section 14.3 and [RFC8265] section 4.1 respectively, then throw an InvalidAccessError.
+    //
+    // NOTE: precis_profiles::OpaqueString assumes the input is a password and thus reject an empty
+    // string. We should add an extra condition to allow an empty string for username.
+    if matches!(parsed_url.scheme(), "turn" | "turns") &&
+        (username.is_none_or(|username| {
+            username.len() > 509 || !(OpaqueString::enforce(username).is_ok() || username == "")
+        }) || credential.is_none_or(|credential| !OpaqueString::enforce(credential).is_ok()))
+    {
+        return Err(Error::InvalidAccess(Some(
+            "Invalid UTF-8 representations of ICE server username or credential".into(),
+        )));
+    }
+
+    Ok(())
 }
